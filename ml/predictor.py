@@ -1,0 +1,393 @@
+"""Inference engine for SuperPredict AI (XGBoost formula model + CGCNN CIF model).
+
+Loads persisted trained models once and reuses the exact training feature
+definitions, ordering, and preprocessing pipelines. Never fabricates results
+when a trained model artifact is missing or corrupted.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+from pathlib import Path
+from typing import Any
+
+import joblib
+import numpy as np
+import torch
+
+from ml.cgcnn_model import (
+    CGCNNSuperconNet,
+    CIFValidationError,
+    parse_cif_to_structure,
+    structure_to_graph,
+)
+from ml.descriptors import (
+    FormulaValidationError,
+    extract_magpie_features,
+    parse_and_validate_formula,
+)
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+MODELS_DIR = ROOT_DIR / "models"
+XGB_ARTIFACT_PATH = MODELS_DIR / "xgb_supercon_pipeline.joblib"
+CGCNN_CKPT_PATH = MODELS_DIR / "cgcnn_supercon.pt"
+METRICS_JSON_PATH = MODELS_DIR / "model_metrics.json"
+SAMPLE_CIF_DIR = ROOT_DIR / "data" / "sample_cifs"
+
+LN2_BOILING_POINT_K = 77.0
+KELVIN_TO_CELSIUS_OFFSET = 273.15
+
+
+class ModelUnavailableError(RuntimeError):
+    """Raised when a required trained ML model artifact is missing or cannot be loaded."""
+
+
+_lock = threading.Lock()
+_xgb_artifact: dict[str, Any] | None = None
+_cgcnn_bundle: dict[str, Any] | None = None
+
+
+def get_xgb_artifact(model_path: Path | None = None) -> dict[str, Any]:
+    """Load and cache the trained XGBoost pipeline artifact."""
+    global _xgb_artifact
+    target_path = model_path or XGB_ARTIFACT_PATH
+    if model_path is None and _xgb_artifact is not None:
+        return _xgb_artifact
+
+    with _lock:
+        if model_path is None and _xgb_artifact is not None:
+            return _xgb_artifact
+        if not target_path.exists():
+            raise ModelUnavailableError(
+                f"Trained XGBoost model file was not found at {target_path}. "
+                "Prediction is currently unavailable."
+            )
+        try:
+            loaded = joblib.load(target_path)
+        except Exception as exc:
+            raise ModelUnavailableError(
+                f"Trained XGBoost model could not be loaded: {exc}"
+            ) from exc
+
+        if not isinstance(loaded, dict) or "pipeline" not in loaded or "feature_names" not in loaded:
+            raise ModelUnavailableError("Loaded XGBoost model artifact has an invalid schema.")
+
+        if model_path is None:
+            _xgb_artifact = loaded
+        return loaded
+
+
+def get_cgcnn_bundle(ckpt_path: Path | None = None) -> dict[str, Any]:
+    """Load and cache the trained PyTorch Geometric CGCNN checkpoint."""
+    global _cgcnn_bundle
+    target_path = ckpt_path or CGCNN_CKPT_PATH
+    if ckpt_path is None and _cgcnn_bundle is not None:
+        return _cgcnn_bundle
+
+    with _lock:
+        if ckpt_path is None and _cgcnn_bundle is not None:
+            return _cgcnn_bundle
+        if not target_path.exists():
+            raise ModelUnavailableError(
+                f"Trained CGCNN checkpoint was not found at {target_path}. "
+                "3D crystal structure prediction is currently unavailable."
+            )
+        try:
+            ckpt = torch.load(target_path, map_location="cpu", weights_only=False)
+            arch = ckpt["arch"]
+            model = CGCNNSuperconNet(
+                node_in_dim=arch["node_in_dim"],
+                edge_dim=arch["edge_dim"],
+                hidden_dim=arch["hidden_dim"],
+                num_conv=arch["num_conv"],
+            )
+            model.load_state_dict(ckpt["model_state_dict"])
+            model.eval()
+        except Exception as exc:
+            raise ModelUnavailableError(f"Trained CGCNN model could not be loaded: {exc}") from exc
+
+        bundle = {"model": model, "meta": ckpt}
+        if ckpt_path is None:
+            _cgcnn_bundle = bundle
+        return bundle
+
+
+def reset_model_cache() -> None:
+    """Clear cached model artifacts (useful in automated tests)."""
+    global _xgb_artifact, _cgcnn_bundle
+    with _lock:
+        _xgb_artifact = None
+        _cgcnn_bundle = None
+
+
+def _build_scientific_analysis(
+    formula: str,
+    elements: list[dict[str, Any]],
+    tc_kelvin: float,
+    tc_celsius: float,
+    model_name: str,
+    descriptor_summary: dict[str, Any] | None,
+    input_mode: str,
+) -> dict[str, Any]:
+    """Construct structured scientific interpretation and Module 8 analysis."""
+    above_ln2 = tc_kelvin >= LN2_BOILING_POINT_K
+    delta_ln2 = tc_kelvin - LN2_BOILING_POINT_K
+
+    if tc_kelvin < 1.0:
+        regime = "Non-superconducting or ultra-low-Tc regime (< 1 K)"
+        meaning = (
+            f"The model estimates Tc = {tc_kelvin:.2f} K ({tc_celsius:.2f} °C) for {formula}, "
+            "indicating either negligible superconducting pairing or a transition temperature below 1 K."
+        )
+    elif not above_ln2:
+        regime = "Low-to-intermediate Tc regime (below liquid nitrogen, 77 K)"
+        meaning = (
+            f"The model estimates Tc = {tc_kelvin:.2f} K ({tc_celsius:.2f} °C) for {formula}. "
+            "In this regime, superconductivity requires cryogenic cooling below 77 K (typically using liquid helium at 4.2 K or closed-cycle cryocoolers)."
+        )
+    else:
+        regime = "High-Tc regime (above liquid nitrogen, 77 K)"
+        meaning = (
+            f"The model estimates Tc = {tc_kelvin:.2f} K ({tc_celsius:.2f} °C) for {formula}, "
+            "placing this candidate in the high-temperature superconducting regime accessible with liquid nitrogen cooling."
+        )
+
+    ln2_comparison = (
+        f"Above the 77.0 K (-196.15 °C) liquid nitrogen boiling point by +{delta_ln2:.2f} K."
+        if above_ln2
+        else f"Below the 77.0 K (-196.15 °C) liquid nitrogen boiling point by {abs(delta_ln2):.2f} K."
+    )
+
+    symbols = {el["symbol"] for el in elements}
+    if "Cu" in symbols and "O" in symbols:
+        interest = (
+            "Contains copper and oxygen (Cu-O chemistry), characteristic of layered cuprate families where "
+            "correlated d-electron physics and CuO2 planes often support elevated critical temperatures."
+        )
+    elif "Fe" in symbols and ("As" in symbols or "Se" in symbols or "P" in symbols):
+        interest = (
+            "Combines iron with pnictogen/chalcogen elements (Fe-As/Se/P motif), typical of unconventional "
+            "iron-based superconductors where multi-orbital d-band interactions drive pairing."
+        )
+    elif "B" in symbols and len(symbols) <= 3:
+        interest = (
+            "Contains boron, a light element with stiff high-frequency lattice phonons that can enhance "
+            "electron-phonon coupling (as seen in MgB2-type borides)."
+        )
+    elif "H" in symbols and len(symbols) >= 2:
+        interest = (
+            "Contains hydrogen; light atomic mass increases Debye phonon frequencies, making hydrides "
+            "widely studied in high-pressure and phonon-mediated superconductivity research."
+        )
+    elif symbols & {"Nb", "V", "Ti", "Mo", "Ta", "Zr", "La", "Y"}:
+        interest = (
+            "Includes d-block transition or rare-earth metals that supply a high electronic density of states "
+            "at the Fermi level, a key factor in BCS and intermetallic superconductors."
+        )
+    else:
+        interest = (
+            "Offers a chemical composition outside classic cuprate or A15 motifs, useful for exploring "
+            "structure-composition trends in superconducting phase space."
+        )
+
+    if input_mode == "formula":
+        ml_role = (
+            f"{model_name} evaluated 132 compositional descriptors across a gradient-boosted ensemble "
+            "trained on deduplicated experimental records from the NIMS SuperCon database (Stanev et al., 2018)."
+        )
+        descriptors_text = (
+            f"132 Matminer Magpie descriptors were computed from atomic fractions, including mean atomic weight "
+            f"({descriptor_summary.get('mean_atomic_weight')} u), mean electronegativity "
+            f"({descriptor_summary.get('mean_electronegativity')}), mean valence electrons "
+            f"({descriptor_summary.get('mean_valence_electrons')}), and mean covalent radius "
+            f"({descriptor_summary.get('mean_covalent_radius')} pm)."
+            if descriptor_summary
+            else "132 Matminer Magpie elemental composition descriptors."
+        )
+        limitations = (
+            "Computational prediction only — NOT experimental confirmation. Chemical composition alone omits "
+            "crystal structure (polymorphs), atomic coordination, lattice strain, synthesis conditions, doping "
+            "homogeneity, and pressure. Experimental four-probe resistivity and Meissner-effect magnetometry are "
+            "required to confirm whether a material actually superconducts."
+        )
+    else:
+        ml_role = (
+            f"{model_name} encoded the uploaded 3D CIF crystal lattice into an atomic-bond graph and applied "
+            "3 crystal graph convolution layers trained on DFT electron-phonon data from NIST JARVIS-SuperconDB."
+        )
+        descriptors_text = (
+            "Crystal graph representation: 9 elemental node features per atomic site (atomic number, group, row, "
+            "electronegativity, mass, radius, valence, ionization energy, Mendeleev number) and 40 Gaussian RBF "
+            "edge distance features within a 6.0 Å cutoff."
+        )
+        limitations = (
+            "Computational prediction only — NOT experimental confirmation. The CGCNN model was trained on "
+            "DFT-computed BCS McMillan-Allen-Dynes Tc values (NIST JARVIS-SuperconDB), which cannot capture "
+            "unconventional pairing mechanisms (e.g., cuprates) or synthesis defects without laboratory verification."
+        )
+
+    return {
+        "regime": regime,
+        "above_liquid_nitrogen_77k": above_ln2,
+        "delta_from_77k": round(delta_ln2, 2),
+        "short_interpretation": f"{meaning} {ln2_comparison} Note: This is a computational ML estimate, not experimental confirmation.",
+        "detailed_analysis": {
+            "meaning_of_tc": meaning,
+            "liquid_nitrogen_comparison": ln2_comparison,
+            "scientific_interest": interest,
+            "ml_contribution": ml_role,
+            "descriptors_considered": descriptors_text,
+            "limitations_and_validation": limitations,
+        },
+    }
+
+
+def predict_from_formula(formula: str, model_path: Path | None = None) -> dict[str, Any]:
+    """Validate chemical formula, extract Magpie features, and predict Tc using XGBoost."""
+    parsed = parse_and_validate_formula(formula)
+    artifact = get_xgb_artifact(model_path=model_path)
+
+    expected_features: list[str] = artifact["feature_names"]
+    pipeline = artifact["pipeline"]
+    model_name: str = artifact.get("model_name", "XGBoost Regressor")
+    q80 = artifact.get("conformal_q80_kelvin")
+
+    X_df, descriptor_summary = extract_magpie_features(
+        parsed["composition"], expected_features=expected_features
+    )
+
+    raw_pred = float(pipeline.predict(X_df)[0])
+    tc_kelvin = max(0.0, raw_pred)
+    tc_celsius = tc_kelvin - KELVIN_TO_CELSIUS_OFFSET
+
+    uncertainty_info = None
+    if q80 is not None and np.isfinite(float(q80)):
+        q80_val = float(q80)
+        uncertainty_info = {
+            "supported": True,
+            "method": artifact.get("uncertainty_method", "Split-conformal 80% calibration residual"),
+            "half_width_kelvin": round(q80_val, 2),
+            "lower_bound_kelvin": round(max(0.0, tc_kelvin - q80_val), 2),
+            "upper_bound_kelvin": round(tc_kelvin + q80_val, 2),
+            "confidence_level": "80% empirical conformal interval",
+        }
+
+    analysis = _build_scientific_analysis(
+        formula=parsed["input_formula"],
+        elements=parsed["elements"],
+        tc_kelvin=tc_kelvin,
+        tc_celsius=tc_celsius,
+        model_name=model_name,
+        descriptor_summary=descriptor_summary,
+        input_mode="formula",
+    )
+
+    return {
+        "prediction_status": "success",
+        "is_experimental_confirmation": False,
+        "prediction_type": "Computational ML Estimate (Formula-Based)",
+        "chemical_formula": parsed["input_formula"],
+        "reduced_formula": parsed["reduced_formula"],
+        "identified_elements": parsed["elements"],
+        "num_elements": parsed["num_elements"],
+        "predicted_tc_kelvin": round(tc_kelvin, 2),
+        "predicted_tc_celsius": round(tc_celsius, 2),
+        "liquid_nitrogen_ref_kelvin": LN2_BOILING_POINT_K,
+        "liquid_nitrogen_ref_celsius": round(LN2_BOILING_POINT_K - KELVIN_TO_CELSIUS_OFFSET, 2),
+        "model_used": model_name,
+        "uncertainty": uncertainty_info,
+        "descriptor_summary": descriptor_summary,
+        "scientific_interpretation": analysis["short_interpretation"],
+        "scientific_analysis": analysis,
+    }
+
+
+def predict_from_cif(cif_text: str, ckpt_path: Path | None = None) -> dict[str, Any]:
+    """Parse CIF crystal structure, construct crystal graph, and predict Tc using CGCNN."""
+    structure = parse_cif_to_structure(cif_text)
+    graph = structure_to_graph(structure)
+    bundle = get_cgcnn_bundle(ckpt_path=ckpt_path)
+
+    model = bundle["model"]
+    meta = bundle["meta"]
+    model_name = meta.get("model_name", "CGCNN (PyTorch Geometric)")
+
+    # Assign batch index 0 for single-graph inference
+    graph.batch = torch.zeros(graph.x.size(0), dtype=torch.long)
+    with torch.no_grad():
+        raw_pred = float(model(graph).item())
+
+    tc_kelvin = max(0.0, raw_pred)
+    tc_celsius = tc_kelvin - KELVIN_TO_CELSIUS_OFFSET
+
+    comp = structure.composition.element_composition
+    el_amt = comp.get_el_amt_dict()
+    total = sum(el_amt.values())
+    elements = sorted(
+        [
+            {
+                "symbol": el.symbol,
+                "name": el.long_name,
+                "atomic_number": int(el.Z),
+                "atomic_mass": round(float(el.atomic_mass), 4),
+                "stoichiometry": round(float(amt), 4),
+                "atomic_fraction": round(float(amt / total), 4),
+            }
+            for sym, amt in el_amt.items()
+            for el in [structure.composition.elements[[e.symbol for e in structure.composition.elements].index(sym)]]
+        ],
+        key=lambda item: item["atomic_number"],
+    )
+
+    reduced_formula = structure.composition.reduced_formula
+    analysis = _build_scientific_analysis(
+        formula=reduced_formula,
+        elements=elements,
+        tc_kelvin=tc_kelvin,
+        tc_celsius=tc_celsius,
+        model_name=model_name,
+        descriptor_summary=None,
+        input_mode="cif",
+    )
+
+    return {
+        "prediction_status": "success",
+        "is_experimental_confirmation": False,
+        "prediction_type": "Computational ML Estimate (3D Crystal Graph / CGCNN)",
+        "chemical_formula": reduced_formula,
+        "reduced_formula": reduced_formula,
+        "identified_elements": elements,
+        "num_elements": len(elements),
+        "crystal_info": {
+            "num_sites": len(structure),
+            "num_edges": int(graph.edge_index.size(1)),
+            "lattice_a_angstrom": round(float(structure.lattice.a), 3),
+            "lattice_b_angstrom": round(float(structure.lattice.b), 3),
+            "lattice_c_angstrom": round(float(structure.lattice.c), 3),
+            "spacegroup": structure.get_space_group_info()[0],
+            "volume_angstrom3": round(float(structure.volume), 3),
+        },
+        "predicted_tc_kelvin": round(tc_kelvin, 2),
+        "predicted_tc_celsius": round(tc_celsius, 2),
+        "liquid_nitrogen_ref_kelvin": LN2_BOILING_POINT_K,
+        "liquid_nitrogen_ref_celsius": round(LN2_BOILING_POINT_K - KELVIN_TO_CELSIUS_OFFSET, 2),
+        "model_used": model_name,
+        "uncertainty": {
+            "supported": False,
+            "reason": "Point-estimate neural crystal graph model; calibrated uncertainty interval is not generated for single-pass CGCNN inference.",
+        },
+        "scientific_interpretation": analysis["short_interpretation"],
+        "scientific_analysis": analysis,
+    }
+
+
+def get_model_performance_data(metrics_path: Path | None = None) -> dict[str, Any]:
+    """Load reported benchmark and locally reproduced model evaluation metrics."""
+    target = metrics_path or METRICS_JSON_PATH
+    if not target.exists():
+        return {
+            "status": "unavailable",
+            "message": "Model evaluation metrics file not found. Train models first.",
+        }
+    return json.loads(target.read_text(encoding="utf-8"))

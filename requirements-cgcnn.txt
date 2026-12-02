@@ -1,0 +1,3 @@
+# Optional PyTorch dependency for local CGCNN (3D CIF crystal graph) extension.
+# Not required for the primary composition-based XGBoost + Magpie web app or Render deployment.
+torch>=2.1.0

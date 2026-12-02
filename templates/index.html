@@ -1,0 +1,796 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SUPERPREDICT AI — Critical Temperature Prediction in Superconductors</title>
+  <meta name="description" content="AI-powered prediction of critical temperatures (Tc) in superconducting materials using Pymatgen, Matminer Magpie descriptors, XGBoost, and CGCNN." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css') }}" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+</head>
+<body>
+  <!-- Sticky Navigation Bar (No Login / Immediate Access) -->
+  <header class="navbar" id="top">
+    <div class="container nav-inner">
+      <a href="#home" class="brand" aria-label="SuperPredict AI Home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="28" height="28" viewBox="0 0 32 32" fill="none">
+            <rect width="32" height="32" rx="8" fill="#0A192F"/>
+            <path d="M6 22C10 22 12 22 14.5 14C16 9 19 9 26 9" stroke="#38BDF8" stroke-width="2.4" stroke-linecap="round"/>
+            <circle cx="14.5" cy="14" r="2.6" fill="#0EA5E9" stroke="#FFFFFF" stroke-width="1.2"/>
+            <circle cx="22" cy="21" r="2.2" fill="#38BDF8" opacity="0.8"/>
+          </svg>
+        </span>
+        <span class="brand-text">
+          <span class="brand-title">SUPERPREDICT AI</span>
+          <span class="brand-tag">Predict. Analyse. Discover.</span>
+        </span>
+      </a>
+
+      <button class="nav-toggle" id="navToggle" type="button" aria-label="Toggle navigation menu" aria-expanded="false">
+        <span></span><span></span><span></span>
+      </button>
+
+      <nav class="nav-links" id="navLinks" aria-label="Primary navigation">
+        <a href="#home">Home</a>
+        <a href="#about">Superconductivity</a>
+        <a href="#workflow">Workflow</a>
+        <a href="#predict" class="nav-cta-link">Predict Tc</a>
+        <a href="#performance">Performance</a>
+        <a href="#chemistry">Materials Science</a>
+        <a href="#conclusion">Conclusion</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <!-- MODULE 1: HOME DASHBOARD -->
+    <section class="hero-section" id="home">
+      <div class="container hero-grid">
+        <div class="hero-content">
+          <div class="badge-pill">
+            <span class="dot-live" id="modelStatusDot"></span>
+            <span id="modelStatusText">Open Scientific Platform · No Login Required</span>
+          </div>
+          <h1 class="hero-title">
+            SUPERPREDICT AI
+            <span class="hero-subtitle-line">AI-Powered Prediction of Critical Temperatures in Superconducting Materials</span>
+          </h1>
+          <p class="hero-tagline">Predict. Analyse. Discover.</p>
+          <p class="hero-desc">
+            An academic Computational Chemistry + Artificial Intelligence &amp; Machine Learning platform that parses
+            chemical compositions with <strong>Pymatgen</strong>, engineers 132 elemental descriptors via
+            <strong>Matminer Magpie</strong>, and estimates superconducting critical temperatures (<em>T<sub>c</sub></em>)
+            using trained <strong>XGBoost</strong> and 3D crystal-graph <strong>CGCNN</strong> models.
+          </p>
+
+          <div class="hero-actions">
+            <button type="button" class="btn btn-primary btn-lg" id="startPredictionBtn">
+              Start Prediction
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="5" y1="12" x2="19" y2="12"></line>
+                <polyline points="12 5 19 12 12 19"></polyline>
+              </svg>
+            </button>
+            <a href="#workflow" class="btn btn-outline btn-lg">Explore ML Pipeline</a>
+          </div>
+
+          <div class="hero-summary-cards">
+            <div class="mini-stat-card">
+              <span class="mini-stat-label">What is Superconductivity?</span>
+              <p>A quantum phase below a critical temperature <em>T<sub>c</sub></em> where a material exhibits exactly zero DC electrical resistance and expels magnetic flux (Meissner effect).</p>
+            </div>
+            <div class="mini-stat-card">
+              <span class="mini-stat-label">Purpose of SuperPredict AI</span>
+              <p>Translate chemical formulas and crystal structures into quantitative <em>T<sub>c</sub></em> estimates to help students and researchers screen candidate materials rapidly.</p>
+            </div>
+            <div class="mini-stat-card">
+              <span class="mini-stat-label">ML in Materials Discovery</span>
+              <p>Trained on 16,062 deduplicated NIMS SuperCon compositions &amp; 1,058 NIST JARVIS crystal structures to uncover composition-property patterns before lab synthesis.</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Scientific Illustration Related to Superconductivity -->
+        <div class="hero-visual">
+          <div class="illustration-card">
+            <div class="illustration-header">
+              <span class="mono-tag">QUANTUM PHASE TRANSITION &amp; MEISSNER FLUX EXPULSION</span>
+              <span class="status-chip">T &lt; T<sub>c</sub></span>
+            </div>
+            <svg viewBox="0 0 460 360" class="sci-svg" role="img" aria-label="Scientific illustration showing electrical resistance dropping to zero at Tc and magnetic flux lines expelled around a superconducting crystal">
+              <defs>
+                <linearGradient id="navyGrad" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0%" stop-color="#0A192F"/>
+                  <stop offset="100%" stop-color="#16365D"/>
+                </linearGradient>
+                <linearGradient id="skyGlow" x1="0" y1="0" x2="1" y2="0">
+                  <stop offset="0%" stop-color="#0EA5E9" stop-opacity="0.15"/>
+                  <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.35"/>
+                </linearGradient>
+              </defs>
+
+              <!-- Background Grid -->
+              <rect x="0" y="0" width="460" height="360" rx="12" fill="#F8FAFC"/>
+              <g stroke="#E2E8F0" stroke-width="1">
+                <line x1="40" y1="40" x2="420" y2="40"/>
+                <line x1="40" y1="90" x2="420" y2="90"/>
+                <line x1="40" y1="140" x2="420" y2="140"/>
+                <line x1="40" y1="190" x2="420" y2="190"/>
+                <line x1="90" y1="25" x2="90" y2="205"/>
+                <line x1="190" y1="25" x2="190" y2="205"/>
+                <line x1="290" y1="25" x2="290" y2="205"/>
+                <line x1="390" y1="25" x2="390" y2="205"/>
+              </g>
+
+              <!-- Top Panel: Resistance vs Temperature Curve -->
+              <line x1="55" y1="30" x2="55" y2="195" stroke="#0A192F" stroke-width="2"/>
+              <line x1="55" y1="195" x2="425" y2="195" stroke="#0A192F" stroke-width="2"/>
+              <text x="20" y="115" fill="#0A192F" font-size="11" font-family="Inter, sans-serif" font-weight="600" transform="rotate(-90 20 115)">Resistance (Ω)</text>
+              <text x="340" y="213" fill="#0A192F" font-size="11" font-family="Inter, sans-serif" font-weight="600">Temperature (K)</text>
+
+              <!-- Normal Metal Curve (Dashed) -->
+              <path d="M 65 162 Q 190 150 410 74" fill="none" stroke="#94A3B8" stroke-width="2" stroke-dasharray="5 5"/>
+              <text x="295" y="92" fill="#64748B" font-size="10" font-family="Inter, sans-serif">Normal Metal</text>
+
+              <!-- Superconductor Curve -->
+              <path d="M 60 193 L 190 193 C 208 193 212 132 232 126 L 410 66" fill="none" stroke="#0EA5E9" stroke-width="3.5" stroke-linecap="round"/>
+              <rect x="60" y="185" width="142" height="10" fill="url(#skyGlow)" rx="2"/>
+              <line x1="210" y1="35" x2="210" y2="195" stroke="#0A192F" stroke-width="1.5" stroke-dasharray="4 4"/>
+              <circle cx="210" cy="160" r="5" fill="#0EA5E9" stroke="#FFFFFF" stroke-width="2"/>
+              <rect x="218" y="144" width="128" height="24" rx="5" fill="#0A192F"/>
+              <text x="228" y="160" fill="#FFFFFF" font-size="11" font-family="JetBrains Mono, monospace" font-weight="600">Tc Transition (R = 0)</text>
+              <text x="72" y="177" fill="#0284C7" font-size="10.5" font-family="Inter, sans-serif" font-weight="700">Zero-Resistance Phase</text>
+
+              <!-- Bottom Panel: Meissner Effect Flux Expulsion -->
+              <rect x="30" y="226" width="400" height="116" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2"/>
+              <text x="46" y="247" fill="#0A192F" font-size="11" font-family="Inter, sans-serif" font-weight="700">Meissner Effect (T &lt; Tc): Magnetic Field Expulsion</text>
+
+              <!-- Magnetic Field Lines bending around sphere -->
+              <path d="M 55 272 C 145 272 175 248 230 248 C 285 248 315 272 405 272" fill="none" stroke="#38BDF8" stroke-width="1.8"/>
+              <path d="M 55 288 C 140 288 175 262 230 262 C 285 262 320 288 405 288" fill="none" stroke="#0EA5E9" stroke-width="2"/>
+              <path d="M 55 304 C 140 304 175 330 230 330 C 285 330 320 304 405 304" fill="none" stroke="#0EA5E9" stroke-width="2"/>
+              <path d="M 55 320 C 145 320 175 340 230 340 C 285 340 315 320 405 320" fill="none" stroke="#38BDF8" stroke-width="1.8"/>
+
+              <!-- Superconducting Crystal Sphere -->
+              <circle cx="230" cy="296" r="24" fill="url(#navyGrad)" stroke="#38BDF8" stroke-width="2.5"/>
+              <text x="230" y="294" text-anchor="middle" fill="#FFFFFF" font-size="10" font-family="JetBrains Mono, monospace" font-weight="700">B = 0</text>
+              <text x="230" y="307" text-anchor="middle" fill="#BAE6FD" font-size="8.5" font-family="Inter, sans-serif">Meissner</text>
+            </svg>
+            <div class="illustration-caption">
+              Below <strong>T<sub>c</sub></strong>, Cooper-pair condensation eliminates DC resistance (top) and induces surface screening currents that expel internal magnetic flux <strong>B = 0</strong> (bottom).
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- MODULE 2: ABOUT SUPERCONDUCTIVITY -->
+    <section class="section section-alt" id="about">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-kicker">MODULE 02 · FUNDAMENTALS FOR BTECH &amp; MATERIALS LEARNERS</span>
+          <h2>About Superconductivity</h2>
+          <p class="section-lead">
+            Clear, foundational concepts explaining why superconducting materials behave differently from ordinary metals and why critical temperature matters.
+          </p>
+        </div>
+
+        <div class="concept-grid">
+          <article class="concept-card">
+            <div class="concept-icon">01</div>
+            <h3>Definition of Superconductivity</h3>
+            <p>
+              Superconductivity is a macroscopic quantum state observed in certain metals, alloys, ceramics, and hydrides when cooled below a material-specific temperature. Electrons pair into <strong>Cooper pairs</strong> via lattice vibrations (phonons) or electronic interactions, allowing frictionless charge transport.
+            </p>
+          </article>
+
+          <article class="concept-card">
+            <div class="concept-icon">02</div>
+            <h3>Electrical Resistance</h3>
+            <p>
+              In normal conductors like copper, electrons scatter off atomic lattice vibrations and impurities, losing energy as heat (Joule heating, <em>I<sup>2</sup>R</em>). Below <em>T<sub>c</sub></em>, DC electrical resistance drops abruptly to <strong>zero</strong> — persistent currents in superconducting rings can flow indefinitely without power loss.
+            </p>
+          </article>
+
+          <article class="concept-card">
+            <div class="concept-icon">03</div>
+            <h3>Critical Temperature (T<sub>c</sub>)</h3>
+            <p>
+              The <strong>critical temperature (<em>T<sub>c</sub></em>)</strong> is the threshold temperature (measured in Kelvin, K) below which a material transitions from its normal resistive state into the superconducting state. Every compound has its own characteristic <em>T<sub>c</sub></em> governed by composition and crystal structure.
+            </p>
+          </article>
+
+          <article class="concept-card">
+            <div class="concept-icon">04</div>
+            <h3>The Meissner Effect</h3>
+            <p>
+              Discovered in 1933 by Walther Meissner and Robert Ochsenfeld, a superconductor actively <strong>expels magnetic field lines</strong> from its interior (perfect diamagnetism, <em>&chi; = -1</em>) as it cools below <em>T<sub>c</sub></em>. This magnetic levitation effect distinguishes true superconductors from hypothetical "perfect conductors."
+            </p>
+          </article>
+
+          <article class="concept-card">
+            <div class="concept-icon">05</div>
+            <h3>Low-Temperature Superconductors (LTS)</h3>
+            <p>
+              Classical BCS superconductors such as <strong>Nb<sub>3</sub>Sn</strong> (<em>T<sub>c</sub></em> &approx; 18 K), <strong>NbTi</strong> (<em>T<sub>c</sub></em> &approx; 9.2 K), and <strong>MgB<sub>2</sub></strong> (<em>T<sub>c</sub></em> &approx; 39 K) generally require expensive <strong>liquid helium</strong> (boiling point 4.2 K) or closed-cycle cryocoolers. They power MRI scanners and particle accelerators like the LHC.
+            </p>
+          </article>
+
+          <article class="concept-card">
+            <div class="concept-icon">06</div>
+            <h3>High-Temperature Superconductors (HTS)</h3>
+            <p>
+              Cuprate ceramics such as <strong>YBa<sub>2</sub>Cu<sub>3</sub>O<sub>7</sub></strong> (YBCO, <em>T<sub>c</sub></em> &approx; 92 K) exceed the <strong>77 K boiling point of liquid nitrogen</strong>. Because liquid nitrogen is cheap, abundant, and easy to handle compared to liquid helium, 77 K is a major technological threshold.
+            </p>
+          </article>
+        </div>
+
+        <!-- Room-Temperature Highlight + Illustration -->
+        <div class="room-temp-banner">
+          <div class="room-temp-copy">
+            <span class="banner-tag">WHY ROOM-TEMPERATURE SUPERCONDUCTIVITY MATTERS</span>
+            <h3>Transforming Global Energy, Transport &amp; Computing</h3>
+            <p>
+              Discovering a stable material with <em>T<sub>c</sub></em> &ge; 293 K (20 °C) at ambient pressure would eliminate cryogenic cooling altogether — enabling lossless continental power grids, ultra-fast magnetically levitated (maglev) rail, compact nuclear fusion reactors, next-generation medical MRI, and energy-efficient superconducting electronics.
+            </p>
+          </div>
+          <div class="room-temp-scale">
+            <svg viewBox="0 0 380 180" class="scale-svg" role="img" aria-label="Superconducting temperature scale showing Liquid Helium at 4.2 K, Liquid Nitrogen at 77 K, and Room Temperature at 293 K">
+              <rect x="0" y="0" width="380" height="180" rx="10" fill="#0A192F"/>
+              <text x="20" y="28" fill="#BAE6FD" font-size="11" font-family="JetBrains Mono, monospace" font-weight="600">CRYOGENIC BENCHMARK SCALE (KELVIN)</text>
+              <line x1="30" y1="95" x2="350" y2="95" stroke="#334155" stroke-width="6" stroke-linecap="round"/>
+              <line x1="30" y1="95" x2="135" y2="95" stroke="#38BDF8" stroke-width="6" stroke-linecap="round"/>
+              <line x1="135" y1="95" x2="350" y2="95" stroke="#0EA5E9" stroke-width="6" stroke-linecap="round" opacity="0.5"/>
+
+              <circle cx="48" cy="95" r="7" fill="#38BDF8" stroke="#FFFFFF" stroke-width="2"/>
+              <text x="48" y="68" text-anchor="middle" fill="#FFFFFF" font-size="11" font-family="JetBrains Mono, monospace" font-weight="700">4.2 K</text>
+              <text x="48" y="122" text-anchor="middle" fill="#94A3B8" font-size="10">Liquid He</text>
+
+              <circle cx="135" cy="95" r="8" fill="#0EA5E9" stroke="#FFFFFF" stroke-width="2"/>
+              <text x="135" y="68" text-anchor="middle" fill="#38BDF8" font-size="11" font-family="JetBrains Mono, monospace" font-weight="700">77 K</text>
+              <text x="135" y="122" text-anchor="middle" fill="#E0F2FE" font-size="10" font-weight="700">Liquid N₂</text>
+              <text x="135" y="136" text-anchor="middle" fill="#7DD3FC" font-size="9">(HTS Threshold)</text>
+
+              <circle cx="220" cy="95" r="6" fill="#93C5FD"/>
+              <text x="220" y="68" text-anchor="middle" fill="#CBD5E1" font-size="10.5" font-family="JetBrains Mono, monospace">~92 K</text>
+              <text x="220" y="122" text-anchor="middle" fill="#94A3B8" font-size="10">YBCO Ref</text>
+
+              <circle cx="332" cy="95" r="7" fill="#F8FAFC" stroke="#38BDF8" stroke-width="2"/>
+              <text x="332" y="68" text-anchor="middle" fill="#FFFFFF" font-size="11" font-family="JetBrains Mono, monospace" font-weight="700">293 K</text>
+              <text x="332" y="122" text-anchor="middle" fill="#CBD5E1" font-size="10">Room Temp</text>
+              <text x="332" y="136" text-anchor="middle" fill="#94A3B8" font-size="9">(20 °C Target)</text>
+            </svg>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- MODULE 3: HOW SUPERPREDICT AI WORKS -->
+    <section class="section" id="workflow">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-kicker">MODULE 03 · END-TO-END COMPUTATIONAL PIPELINE</span>
+          <h2>How SuperPredict AI Works</h2>
+          <p class="section-lead">
+            Every chemical formula passes through a reproducible 6-stage computational chemistry and machine learning workflow — identical between model training and live prediction.
+          </p>
+        </div>
+
+        <div class="flowchart" role="list" aria-label="SuperPredict AI 6-Step Workflow">
+          <div class="flow-step" role="listitem">
+            <div class="flow-badge">STEP 1</div>
+            <h3>Chemical Formula Input</h3>
+            <p>The user enters a stoichiometric chemical composition (such as <code>MgB2</code> or <code>YBa2Cu3O7</code>).</p>
+          </div>
+          <div class="flow-arrow" aria-hidden="true">→</div>
+
+          <div class="flow-step" role="listitem">
+            <div class="flow-badge">STEP 2</div>
+            <h3>Chemical Parsing</h3>
+            <p><strong>Pymatgen</strong> parses, normalizes, and validates elements (H–Lr) and stoichiometry.</p>
+          </div>
+          <div class="flow-arrow" aria-hidden="true">→</div>
+
+          <div class="flow-step" role="listitem">
+            <div class="flow-badge">STEP 3</div>
+            <h3>Feature Extraction</h3>
+            <p><strong>Matminer</strong> converts composition into 132 numerical <strong>Magpie</strong> physical/chemical descriptors.</p>
+          </div>
+          <div class="flow-arrow" aria-hidden="true">→</div>
+
+          <div class="flow-step" role="listitem">
+            <div class="flow-badge">STEP 4</div>
+            <h3>Machine Learning</h3>
+            <p>Trained <strong>XGBoost</strong> pipeline (SimpleImputer + StandardScaler + Regressor) analyses descriptors.</p>
+          </div>
+          <div class="flow-arrow" aria-hidden="true">→</div>
+
+          <div class="flow-step" role="listitem">
+            <div class="flow-badge">STEP 5</div>
+            <h3>Prediction</h3>
+            <p>Estimates critical temperature <em>T<sub>c</sub></em> in Kelvin, converts to °C, and bounds conformal uncertainty.</p>
+          </div>
+          <div class="flow-arrow" aria-hidden="true">→</div>
+
+          <div class="flow-step" role="listitem">
+            <div class="flow-badge">STEP 6</div>
+            <h3>Result Interpretation</h3>
+            <p>Displays <em>T<sub>c</sub></em>, compares against 77 K liquid nitrogen, and explains scientific meaning &amp; limits.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- MODULE 4 & 5 & 8: CHEMICAL FORMULA PREDICTION, RESULTS, AND SCIENTIFIC ANALYSIS -->
+    <section class="section section-alt" id="predict">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-kicker">MODULE 04 · INTERACTIVE ML PREDICTION ENGINE</span>
+          <h2>Predict Critical Temperature</h2>
+          <p class="section-lead">
+            Enter any valid inorganic chemical formula for real-time <strong>XGBoost + Magpie</strong> prediction, or switch to the advanced <strong>CGCNN</strong> tab to evaluate a 3D crystal structure in CIF format.
+          </p>
+        </div>
+
+        <!-- Mode Selector Tabs -->
+        <div class="mode-tabs" role="tablist" aria-label="Prediction Model Mode">
+          <button type="button" class="mode-tab active" id="tabFormula" role="tab" aria-selected="true" aria-controls="panelFormula">
+            Formula Prediction (XGBoost + Magpie)
+          </button>
+          <button type="button" class="mode-tab" id="tabCif" role="tab" aria-selected="false" aria-controls="panelCif">
+            Advanced: 3D Crystal Structure (CGCNN / CIF)
+          </button>
+        </div>
+
+        <!-- Primary Formula Prediction Panel -->
+        <div class="predictor-card" id="panelFormula" role="tabpanel" aria-labelledby="tabFormula">
+          <form id="predictForm" novalidate>
+            <label for="formulaInput" class="input-label">Enter the Chemical Formula</label>
+            <div class="input-row">
+              <input
+                type="text"
+                id="formulaInput"
+                name="formula"
+                class="formula-input"
+                placeholder="Enter the Chemical Formula (e.g., MgB2, YBa2Cu3O7, Nb3Sn)"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <button type="submit" class="btn btn-primary" id="predictBtn">
+                <span class="btn-label">Predict Tc</span>
+                <span class="spinner hidden" id="predictSpinner" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="btn btn-secondary" id="clearBtn">Clear Input</button>
+            </div>
+          </form>
+
+          <div class="examples-bar">
+            <span class="examples-label">Example formulas:</span>
+            <button type="button" class="example-chip" data-formula="MgB2">MgB2</button>
+            <button type="button" class="example-chip" data-formula="YBa2Cu3O7">YBa2Cu3O7</button>
+            <button type="button" class="example-chip" data-formula="Nb3Sn">Nb3Sn</button>
+            <button type="button" class="example-chip" data-formula="La1.85Sr0.15CuO4">La1.85Sr0.15CuO4</button>
+            <button type="button" class="example-chip" data-formula="FeSe">FeSe</button>
+          </div>
+
+          <div class="alert-box alert-error hidden" id="formulaErrorBox" role="alert"></div>
+          <div class="loading-box hidden" id="formulaLoadingBox" aria-live="polite">
+            <span class="spinner spinner-dark"></span>
+            <span>Parsing composition with Pymatgen, extracting 132 Magpie descriptors, and running trained XGBoost model...</span>
+          </div>
+        </div>
+
+        <!-- Advanced CGCNN CIF Prediction Panel -->
+        <div class="predictor-card hidden" id="panelCif" role="tabpanel" aria-labelledby="tabCif">
+          <div class="cif-intro">
+            <strong>Advanced Crystal Graph Mode (CGCNN · PyTorch Geometric):</strong>
+            Requires 3D atomic coordinates and lattice parameters in Crystallographic Information File (<code>.cif</code>) format. Trained on 1,058 DFT structures from NIST JARVIS-SuperconDB.
+          </div>
+
+          <div class="examples-bar">
+            <span class="examples-label">Load real JARVIS sample CIF:</span>
+            <button type="button" class="example-chip cif-sample-btn" data-sample="MgB2">MgB2.cif</button>
+            <button type="button" class="example-chip cif-sample-btn" data-sample="Nb3Sn">Nb3Sn.cif</button>
+            <button type="button" class="example-chip cif-sample-btn" data-sample="V3Si">V3Si.cif</button>
+            <button type="button" class="example-chip cif-sample-btn" data-sample="NbN">NbN.cif</button>
+          </div>
+
+          <form id="cifForm" novalidate>
+            <div class="cif-upload-row">
+              <label for="cifFileInput" class="btn btn-outline btn-sm">
+                Upload .cif File
+                <input type="file" id="cifFileInput" accept=".cif,text/plain" class="sr-only" />
+              </label>
+              <span id="cifFileName" class="file-name-hint">No file selected — upload a .cif or paste CIF text below</span>
+            </div>
+
+            <label for="cifTextarea" class="input-label">CIF Crystal Structure Content</label>
+            <textarea
+              id="cifTextarea"
+              class="cif-textarea"
+              rows="7"
+              placeholder="Paste .cif crystal structure text here or click a sample CIF above..."
+              spellcheck="false"
+            ></textarea>
+
+            <div class="cif-actions">
+              <button type="submit" class="btn btn-primary" id="predictCifBtn">
+                <span class="btn-label">Predict Tc (CGCNN)</span>
+                <span class="spinner hidden" id="cifSpinner" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="btn btn-secondary" id="clearCifBtn">Clear CIF</button>
+            </div>
+          </form>
+
+          <div class="alert-box alert-error hidden" id="cifErrorBox" role="alert"></div>
+          <div class="loading-box hidden" id="cifLoadingBox" aria-live="polite">
+            <span class="spinner spinner-dark"></span>
+            <span>Parsing CIF lattice with Pymatgen, building 3D neighbor graph, and running PyTorch Geometric CGCNN...</span>
+          </div>
+        </div>
+
+        <!-- MODULE 5: PREDICTION RESULTS PANEL -->
+        <div class="results-wrapper hidden" id="resultsSection" aria-live="polite">
+          <div class="results-banner">
+            <div>
+              <span class="section-kicker">MODULE 05 · COMPUTATIONAL PREDICTION OUTPUT</span>
+              <h3 class="results-heading">Prediction Results for <span id="resFormulaBadge" class="mono-pill"></span></h3>
+            </div>
+            <span class="disclaimer-pill">Computational ML Estimate — Not Experimental Confirmation</span>
+          </div>
+
+          <div class="results-kpi-grid">
+            <div class="kpi-card kpi-primary">
+              <span class="kpi-label">Predicted Critical Temperature</span>
+              <div class="kpi-value" id="resTcKelvin">-- K</div>
+              <div class="kpi-sub" id="resTcCelsius">-- °C</div>
+            </div>
+
+            <div class="kpi-card">
+              <span class="kpi-label">Liquid Nitrogen (77 K) Check</span>
+              <div class="kpi-badge" id="resLn2Status">--</div>
+              <div class="kpi-sub" id="resLn2Detail">--</div>
+            </div>
+
+            <div class="kpi-card">
+              <span class="kpi-label">Model Used</span>
+              <div class="kpi-model" id="resModelUsed">--</div>
+              <div class="kpi-sub" id="resPredType">--</div>
+            </div>
+
+            <div class="kpi-card" id="resUncertaintyCard">
+              <span class="kpi-label">Prediction Uncertainty</span>
+              <div class="kpi-uncertainty" id="resUncertaintyVal">--</div>
+              <div class="kpi-sub" id="resUncertaintyNote">--</div>
+            </div>
+          </div>
+
+          <!-- Identified Elements & Crystal Info -->
+          <div class="results-detail-grid">
+            <div class="detail-panel">
+              <h4>Identified Chemical Elements</h4>
+              <p class="panel-sub">Canonical Reduced Formula: <code id="resReducedFormula">--</code></p>
+              <div class="elements-grid" id="resElementsGrid"></div>
+              <div class="crystal-meta hidden" id="resCrystalMeta"></div>
+            </div>
+
+            <div class="detail-panel">
+              <h4>Temperature Comparison vs. 77 K Liquid Nitrogen</h4>
+              <div class="chart-container">
+                <canvas id="tcComparisonChart" aria-label="Predicted Tc compared to 77 K liquid nitrogen reference"></canvas>
+              </div>
+              <p class="chart-note" id="resLn2Explanation"></p>
+            </div>
+          </div>
+
+          <!-- Short Scientific Interpretation -->
+          <div class="interpretation-box">
+            <h4>Short Scientific Interpretation</h4>
+            <p id="resShortInterpretation">--</p>
+            <p class="computational-warning">
+              <strong>Scientific Distinction:</strong> This output is a computational estimate generated from machine learning patterns over chemical descriptors/crystal graphs. It does <strong>not</strong> constitute experimental confirmation of superconductivity.
+            </p>
+          </div>
+
+          <!-- MODULE 8: DETAILED SCIENTIFIC ANALYSIS -->
+          <div class="analysis-section" id="scientificAnalysis">
+            <div class="analysis-header">
+              <span class="section-kicker">MODULE 08 · AUTOMATED SCIENTIFIC ANALYSIS</span>
+              <h3>Post-Prediction Scientific Explanation</h3>
+            </div>
+            <div class="analysis-grid" id="analysisGrid"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- MODULE 6 & 7: MODEL PERFORMANCE & DATASET VALIDATION -->
+    <section class="section" id="performance">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-kicker">MODULE 06 &amp; 07 · MODEL BENCHMARKING &amp; VALIDATION</span>
+          <h2>Model Performance &amp; Dataset Validation</h2>
+          <p class="section-lead">
+            Performance metrics are kept strictly separate from individual predictions. Below we distinguish clearly between the project-reported benchmark values and the locally reproduced test-set results measured on our deployed models.
+          </p>
+        </div>
+
+        <div class="perf-grid">
+          <!-- Project-Reported Benchmark Table -->
+          <div class="perf-card">
+            <div class="perf-card-head">
+              <h3>Project-Reported Benchmark Results</h3>
+              <span class="tag-warning">Report Reference (Not Independently Verified)</span>
+            </div>
+            <div class="table-wrap">
+              <table class="sci-table">
+                <thead>
+                  <tr>
+                    <th>Model</th>
+                    <th>Input Representation</th>
+                    <th>MAE (K)</th>
+                    <th>R² Score</th>
+                  </tr>
+                </thead>
+                <tbody id="reportedBenchmarkBody">
+                  <tr>
+                    <td><strong>Random Forest</strong></td>
+                    <td>Chemical Formula (Magpie)</td>
+                    <td>11.4 K</td>
+                    <td>0.81</td>
+                  </tr>
+                  <tr>
+                    <td><strong>XGBoost</strong></td>
+                    <td>Chemical Formula (Magpie)</td>
+                    <td>9.2 K</td>
+                    <td>0.88</td>
+                  </tr>
+                  <tr class="row-highlight">
+                    <td><strong>CGCNN</strong></td>
+                    <td>3D Crystal Structure (CIF)</td>
+                    <td>7.4 K</td>
+                    <td>0.91</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p class="perf-note" id="reportedBestExplanation">
+              In the project-reported benchmark, <strong>CGCNN</strong> performed best (MAE = 7.4 K, R² = 0.91), outperforming formula-only models because 3D crystal graph convolutions incorporate atomic geometry and interatomic bonding distances.
+            </p>
+          </div>
+
+          <!-- Locally Reproduced Deployed Evaluation -->
+          <div class="perf-card">
+            <div class="perf-card-head">
+              <h3>Locally Reproduced Deployed Evaluation</h3>
+              <span class="tag-verified">Measured on Held-Out Test Splits</span>
+            </div>
+            <div class="table-wrap">
+              <table class="sci-table">
+                <thead>
+                  <tr>
+                    <th>Deployed Model</th>
+                    <th>Test MAE (K)</th>
+                    <th>Test RMSE (K)</th>
+                    <th>Test R²</th>
+                  </tr>
+                </thead>
+                <tbody id="reproducedMetricsBody">
+                  <tr><td colspan="4">Loading live evaluation metrics from <code>/model-performance</code>...</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="dataset-meta-list" id="datasetValidationMeta"></div>
+          </div>
+        </div>
+
+        <!-- Interactive Model Comparison Charts -->
+        <div class="charts-dual-grid">
+          <div class="chart-card">
+            <h4>MAE Comparison (Lower is Better, Kelvin)</h4>
+            <div class="chart-container-md">
+              <canvas id="maeChart"></canvas>
+            </div>
+          </div>
+          <div class="chart-card">
+            <h4>R² Score Comparison (Higher is Better)</h4>
+            <div class="chart-container-md">
+              <canvas id="r2Chart"></canvas>
+            </div>
+          </div>
+        </div>
+
+        <!-- Dataset & Leakage Prevention Documentation -->
+        <div class="validation-panel">
+          <h3>Dataset Documentation, Feature Engineering &amp; Leakage Prevention</h3>
+          <div class="validation-cols">
+            <div>
+              <h4>1. Genuine Public Datasets Used</h4>
+              <ul>
+                <li><strong>NIMS SuperCon (Stanev et al., 2018):</strong> 16,414 experimental chemical compositions and measured <em>T<sub>c</sub></em> values (0 K – 143 K), including ~300 non-superconducting materials.</li>
+                <li><strong>NIST JARVIS-SuperconDB (Choudhary &amp; Garrity, 2022):</strong> 1,058 3D crystal structures with DFT electron-phonon coupling and McMillan-Allen-Dynes <em>T<sub>c</sub></em> values for CGCNN training.</li>
+              </ul>
+            </div>
+            <div>
+              <h4>2. Chemical Descriptors &amp; Preprocessing</h4>
+              <ul>
+                <li><strong>Prediction Target:</strong> Critical temperature <em>T<sub>c</sub></em> in Kelvin (K).</li>
+                <li><strong>Magpie Features:</strong> 132 statistical summaries (mean, avg dev, range, min, max, mode) across 22 elemental properties using Matminer.</li>
+                <li><strong>Pipeline:</strong> <code>SimpleImputer(median)</code> &rarr; <code>StandardScaler()</code> &rarr; <code>XGBRegressor</code> fitted strictly on training data.</li>
+              </ul>
+            </div>
+            <div>
+              <h4>3. Validation &amp; Limitations</h4>
+              <ul>
+                <li><strong>Leakage Prevention:</strong> Deduplicated 16,406 valid entries down to 16,062 unique canonical <code>reduced_formula</code>s before the 85/15 split so identical stoichiometries never appear in both train and test.</li>
+                <li><strong>Formula-Only Limitation:</strong> Composition alone ignores crystal polymorphs, pressure, defects, and synthesis conditions — motivating CGCNN CIF support.</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- MODULE 9: CHEMISTRY AND MATERIALS SCIENCE -->
+    <section class="section section-alt" id="chemistry">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-kicker">MODULE 09 · CHEMISTRY &amp; MATERIALS SCIENCE CONTEXT</span>
+          <h2>Chemistry &amp; Materials Science of Superconductors</h2>
+          <p class="section-lead">
+            Understanding how chemical elements, crystal structures, and chemical bonding govern superconducting behavior — and how computational chemistry bridges composition to discovery.
+          </p>
+        </div>
+
+        <div class="chem-layout">
+          <div class="chem-cards">
+            <article class="chem-card">
+              <h3>Chemical Composition &amp; Key Elements</h3>
+              <p>
+                Superconductors span distinct chemical families: <strong>A15 intermetallics</strong> (Nb, V with Sn, Si, Ge), <strong>borides</strong> (Mg, B), <strong>layered cuprates</strong> (Cu, O with Y, Ba, La, Sr, Bi), <strong>iron pnictides/chalcogenides</strong> (Fe with As, P, Se), and <strong>superhydrides</strong> (H with La, Y, S).
+              </p>
+            </article>
+            <article class="chem-card">
+              <h3>Crystal Structures</h3>
+              <p>
+                Crystal geometry dictates electronic band structure and phonon spectra. For example, <strong>YBa<sub>2</sub>Cu<sub>3</sub>O<sub>7</sub></strong> forms layered orthorhombic perovskites with 2D CuO<sub>2</sub> planes, while <strong>MgB<sub>2</sub></strong> adopts a hexagonal AlB<sub>2</sub>-type structure with honeycomb boron sheets.
+              </p>
+            </article>
+            <article class="chem-card">
+              <h3>Chemical Bonding &amp; Lattice Vibrations</h3>
+              <p>
+                Bond stiffness and ionicity control electron-phonon coupling (&lambda;). In MgB<sub>2</sub>, strong covalent <em>sp<sup>2</sup></em> &sigma;-bonds inside boron planes vibrate at high frequencies and couple strongly to holes, yielding <em>T<sub>c</sub></em> &approx; 39 K without heavy elements.
+              </p>
+            </article>
+            <article class="chem-card">
+              <h3>Composition–Behavior Relationship &amp; AI</h3>
+              <p>
+                Valence electron concentration, electronegativity differences, and atomic radii correlate with electronic density of states and structural stability. Computational chemistry descriptors quantify these patterns so ML models can prioritize promising chemical spaces for experimental synthesis.
+              </p>
+            </article>
+          </div>
+
+          <div class="chem-illustration-panel">
+            <svg viewBox="0 0 420 340" class="sci-svg" role="img" aria-label="Crystal structure motifs of MgB2 honeycomb boron planes and CuO2 layered cuprate planes">
+              <rect width="420" height="340" rx="12" fill="#FFFFFF" stroke="#CBD5E1"/>
+              <text x="20" y="28" fill="#0A192F" font-size="12" font-family="Inter, sans-serif" font-weight="700">Representative Superconductor Crystal Motifs</text>
+
+              <!-- MgB2 Hexagonal Boron Sheet -->
+              <rect x="20" y="44" width="182" height="240" rx="8" fill="#F8FAFC" stroke="#E2E8F0"/>
+              <text x="111" y="66" text-anchor="middle" fill="#0A192F" font-size="11.5" font-family="JetBrains Mono, monospace" font-weight="700">MgB₂ (AlB₂ Structure)</text>
+              <text x="111" y="82" text-anchor="middle" fill="#64748B" font-size="9.5">Honeycomb Boron σ-Bonds</text>
+
+              <!-- Boron hexagon -->
+              <polygon points="111,105 145,125 145,165 111,185 77,165 77,125" fill="none" stroke="#0EA5E9" stroke-width="2.5"/>
+              <circle cx="111" cy="105" r="7" fill="#0A192F"/>
+              <circle cx="145" cy="125" r="7" fill="#0A192F"/>
+              <circle cx="145" cy="165" r="7" fill="#0A192F"/>
+              <circle cx="111" cy="185" r="7" fill="#0A192F"/>
+              <circle cx="77" cy="165" r="7" fill="#0A192F"/>
+              <circle cx="77" cy="125" r="7" fill="#0A192F"/>
+              <!-- Mg center atoms -->
+              <circle cx="111" cy="228" r="11" fill="#38BDF8" stroke="#0A192F" stroke-width="1.5"/>
+              <text x="111" y="232" text-anchor="middle" fill="#0A192F" font-size="9.5" font-weight="700">Mg</text>
+              <circle cx="62" cy="228" r="7" fill="#94A3B8"/>
+              <circle cx="160" cy="228" r="7" fill="#94A3B8"/>
+              <text x="111" y="266" text-anchor="middle" fill="#0284C7" font-size="10" font-weight="600">Exp. Tc ≈ 39 K (LTS/BCS)</text>
+
+              <!-- Cuprate CuO2 Plane -->
+              <rect x="218" y="44" width="182" height="240" rx="8" fill="#F8FAFC" stroke="#E2E8F0"/>
+              <text x="309" y="66" text-anchor="middle" fill="#0A192F" font-size="11.5" font-family="JetBrains Mono, monospace" font-weight="700">YBa₂Cu₃O₇ (CuO₂ Plane)</text>
+              <text x="309" y="82" text-anchor="middle" fill="#64748B" font-size="9.5">Layered Perovskite Cu-O Grid</text>
+
+              <!-- Cu-O grid -->
+              <line x1="254" y1="120" x2="364" y2="120" stroke="#0EA5E9" stroke-width="2"/>
+              <line x1="254" y1="175" x2="364" y2="175" stroke="#0EA5E9" stroke-width="2"/>
+              <line x1="254" y1="120" x2="254" y2="175" stroke="#0EA5E9" stroke-width="2"/>
+              <line x1="309" y1="120" x2="309" y2="175" stroke="#0EA5E9" stroke-width="2"/>
+              <line x1="364" y1="120" x2="364" y2="175" stroke="#0EA5E9" stroke-width="2"/>
+              <!-- Cu atoms -->
+              <circle cx="254" cy="120" r="8" fill="#0A192F"/>
+              <circle cx="364" cy="120" r="8" fill="#0A192F"/>
+              <circle cx="254" cy="175" r="8" fill="#0A192F"/>
+              <circle cx="364" cy="175" r="8" fill="#0A192F"/>
+              <!-- O bridging atoms -->
+              <circle cx="309" cy="120" r="6" fill="#38BDF8" stroke="#0A192F" stroke-width="1"/>
+              <circle cx="309" cy="175" r="6" fill="#38BDF8" stroke="#0A192F" stroke-width="1"/>
+              <circle cx="254" cy="147.5" r="6" fill="#38BDF8" stroke="#0A192F" stroke-width="1"/>
+              <circle cx="364" cy="147.5" r="6" fill="#38BDF8" stroke="#0A192F" stroke-width="1"/>
+              <text x="309" y="216" text-anchor="middle" fill="#0A192F" font-size="9.5" font-family="Inter, sans-serif">Dark: Cu · Light Blue: O</text>
+              <text x="309" y="266" text-anchor="middle" fill="#0284C7" font-size="10" font-weight="600">Exp. Tc ≈ 92 K (&gt; 77 K HTS)</text>
+
+              <text x="210" y="316" text-anchor="middle" fill="#475569" font-size="10.5">Electronic structure, bonding stiffness, and lattice symmetry jointly determine Tc.</text>
+            </svg>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- MODULE 10: FINAL SCIENTIFIC CONCLUSION -->
+    <section class="section conclusion-section" id="conclusion">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-kicker">MODULE 10 · PROJECT SYNTHESIS &amp; OUTLOOK</span>
+          <h2>FINAL SCIENTIFIC CONCLUSION</h2>
+        </div>
+
+        <blockquote class="conclusion-quote">
+          "SuperPredict AI demonstrates the potential of combining artificial intelligence, machine learning and computational chemistry to accelerate the exploration of superconducting materials. By transforming chemical compositions into numerical descriptors, machine learning models can estimate critical temperatures and help researchers prioritize promising candidates. Although computational predictions cannot replace experimental verification, they provide a valuable approach to reducing the time and effort required for materials exploration."
+        </blockquote>
+
+        <div class="conclusion-grid">
+          <div class="conclusion-card">
+            <h4>AI &amp; ML in Computational Chemistry</h4>
+            <p>Machine learning bridges quantum-mechanical complexity and rapid screening by learning statistical mappings from elemental properties and atomic graphs directly to macroscopic observables such as <em>T<sub>c</sub></em>.</p>
+          </div>
+          <div class="conclusion-card">
+            <h4>Role of Chemical Descriptors &amp; Models</h4>
+            <p>Pymatgen and Matminer Magpie descriptors allow gradient-boosted trees (XGBoost) to generalize across thousands of compositions, while graph neural networks (CGCNN) extend accuracy when 3D crystal structure is available.</p>
+          </div>
+          <div class="conclusion-card">
+            <h4>Limits &amp; Experimental Validation</h4>
+            <p>Formula-only models cannot distinguish polymorphs, pressure phases, or synthesis impurities. Every ML candidate still requires laboratory synthesis, four-probe resistance testing, and Meissner-effect confirmation.</p>
+          </div>
+          <div class="conclusion-card">
+            <h4>Future Room-Temperature Research</h4>
+            <p>Integrating crystal structure prediction, high-pressure hydride datasets, and active-learning experimental feedback loops offers a promising path toward ambient-pressure high-<em>T<sub>c</sub></em> and room-temperature superconductors.</p>
+          </div>
+        </div>
+
+        <div class="references-box">
+          <h4>Scientific &amp; Dataset References</h4>
+          <ol>
+            <li>V. Stanev et al., "Machine learning modeling of superconducting critical temperature," <em>npj Computational Materials</em> <strong>4</strong>, 29 (2018) — NIMS SuperCon Dataset.</li>
+            <li>K. Hamidieh, "A data-driven statistical model for predicting the critical temperature of a superconductor," <em>Computational Materials Science</em> <strong>154</strong>, 346–354 (2018).</li>
+            <li>L. Ward et al., "A general-purpose machine learning framework for predicting properties of inorganic materials," <em>npj Computational Materials</em> <strong>2</strong>, 16028 (2016) — Magpie descriptors &amp; Matminer.</li>
+            <li>S. P. Ong et al., "Python Materials Genomics (pymatgen): A robust, open-source python library for materials analysis," <em>Computational Materials Science</em> <strong>68</strong>, 314–319 (2013).</li>
+            <li>T. Xie &amp; J. C. Grossman, "Crystal Graph Convolutional Neural Networks for an Accurate and Interpretable Prediction of Material Properties," <em>Physical Review Letters</em> <strong>120</strong>, 145301 (2018).</li>
+            <li>K. Choudhary &amp; K. Garrity, "Designing high-TC superconductors with BCS-inspired screening, density functional theory, and deep-learning," <em>npj Computational Materials</em> <strong>8</strong>, 244 (2022) — NIST JARVIS-SuperconDB.</li>
+          </ol>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div>
+        <strong>SUPERPREDICT AI</strong> · Predict. Analyse. Discover.
+        <p class="footer-sub">Chemistry + Artificial Intelligence &amp; Machine Learning Academic Platform · Open Access (No Registration Required)</p>
+      </div>
+      <div class="footer-links">
+        <a href="#home">Top</a>
+        <a href="#predict">Predict Tc</a>
+        <a href="#performance">Model Performance</a>
+        <a href="#conclusion">Conclusion</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="{{ url_for('static', filename='js/app.js') }}"></script>
+</body>
+</html>

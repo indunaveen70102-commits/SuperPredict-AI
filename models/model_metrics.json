@@ -1,0 +1,68 @@
+{
+  "updated_at_utc": "2026-12-01T18:57:42.569772+00:00",
+  "project_reported_benchmark": {
+    "label": "Project Report Benchmark Values (Literature / Report Reference \u2014 Not Independently Verified by This Deployment)",
+    "models": [
+      {
+        "name": "Random Forest",
+        "input_type": "Chemical Formula (Magpie Descriptors)",
+        "mae_k": 11.4,
+        "r2": 0.81
+      },
+      {
+        "name": "XGBoost",
+        "input_type": "Chemical Formula (Magpie Descriptors)",
+        "mae_k": 9.2,
+        "r2": 0.88
+      },
+      {
+        "name": "CGCNN",
+        "input_type": "3D Crystal Structure (CIF Graph)",
+        "mae_k": 7.4,
+        "r2": 0.91
+      }
+    ],
+    "best_model": "CGCNN",
+    "best_explanation": "In the project-reported benchmark, CGCNN achieved the lowest error (MAE = 7.4 K) and highest explained variance (R^2 = 0.91) because crystal graph convolutions directly encode 3D atomic connectivity and interatomic bond distances rather than composition-only averages."
+  },
+  "reproduced_deployed_evaluation": {
+    "label": "Locally Reproduced Test-Set Evaluation (Measured on Deployed Models)",
+    "dataset": {
+      "formula_dataset": "Stanev et al. (2018) NIMS SuperCon (Supercon_data.csv)",
+      "raw_records": 16414,
+      "unique_reduced_compositions": 16062,
+      "split_protocol": "Deduplicated by reduced_formula (no leakage), 85% train+calibration / 15% held-out test",
+      "train_records": 13652,
+      "test_records": 2410,
+      "feature_count": 132,
+      "feature_set": "Matminer ElementProperty ('magpie' preset, 132 elemental summary descriptors)",
+      "preprocessing": "Scikit-Learn Pipeline: SimpleImputer(strategy='median') -> StandardScaler()"
+    },
+    "models": {
+      "random_forest": {
+        "name": "Random Forest Regressor",
+        "mae_k": 5.49,
+        "rmse_k": 10.63,
+        "r2": 0.8412,
+        "test_samples": 2410
+      },
+      "xgboost": {
+        "name": "XGBoost Regressor (Deployed Primary Model)",
+        "mae_k": 5.3,
+        "rmse_k": 10.37,
+        "r2": 0.8489,
+        "conformal_q80_kelvin": 7.3,
+        "test_samples": 2410
+      },
+      "cgcnn": {
+        "name": "CGCNN (PyTorch Geometric, 3D CIF Graph)",
+        "dataset": "NIST JARVIS-SuperconDB (supercon_3d, 1,058 structures)",
+        "mae_k": 3.0,
+        "rmse_k": 4.55,
+        "r2": -0.191,
+        "test_samples": 159,
+        "train_samples": 899
+      }
+    }
+  }
+}
