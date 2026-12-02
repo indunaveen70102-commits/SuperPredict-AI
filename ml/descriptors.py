@@ -14,7 +14,12 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from matminer.featurizers.composition import ElementProperty
+from matminer.featurizers.composition import (
+    ElementProperty,
+    Stoichiometry,
+    TMetalFraction,
+    ValenceOrbital,
+)
 from pymatgen.core import Composition, Element
 
 MAX_SUPPORTED_Z = 103
@@ -32,9 +37,23 @@ def get_magpie_featurizer() -> ElementProperty:
     return ElementProperty.from_preset("magpie", impute_nan=False)
 
 
+@lru_cache(maxsize=1)
+def get_composition_featurizers() -> tuple[Any, ...]:
+    """Return cached Matminer composition featurizers (Stoichiometry + Magpie + ValenceOrbital + TMetalFraction)."""
+    return (
+        Stoichiometry(),
+        get_magpie_featurizer(),
+        ValenceOrbital(),
+        TMetalFraction(),
+    )
+
+
 def get_magpie_feature_labels() -> list[str]:
-    """Return the exact ordered list of 132 Magpie feature labels."""
-    return list(get_magpie_featurizer().feature_labels())
+    """Return the exact ordered list of 147 compositional feature labels."""
+    labels: list[str] = []
+    for ft in get_composition_featurizers():
+        labels.extend(ft.feature_labels())
+    return labels
 
 
 def parse_and_validate_formula(formula: str) -> dict[str, Any]:
@@ -138,17 +157,21 @@ def extract_magpie_features(
     composition: Composition,
     expected_features: list[str] | None = None,
 ) -> tuple[pd.DataFrame, dict[str, float | None]]:
-    """Extract ordered Magpie descriptors for a single Pymatgen Composition.
+    """Extract ordered Stoichiometry, Magpie, ValenceOrbital, and TMetalFraction descriptors.
 
     Returns:
         Tuple of (1-row feature DataFrame aligned to expected_features, summary dict).
     """
-    featurizer = get_magpie_featurizer()
-    labels = list(featurizer.feature_labels())
-    values = featurizer.featurize(composition)
-    row_dict = {label: (float(val) if val is not None else np.nan) for label, val in zip(labels, values)}
+    row_dict: dict[str, float] = {}
+    all_labels: list[str] = []
+    for ft in get_composition_featurizers():
+        ft_labels = list(ft.feature_labels())
+        values = ft.featurize(composition)
+        for label, val in zip(ft_labels, values):
+            row_dict[label] = float(val) if val is not None else np.nan
+        all_labels.extend(ft_labels)
 
-    df = pd.DataFrame([row_dict], columns=labels)
+    df = pd.DataFrame([row_dict], columns=all_labels).replace([np.inf, -np.inf], np.nan)
     if expected_features is not None:
         missing_cols = [c for c in expected_features if c not in df.columns]
         if missing_cols:

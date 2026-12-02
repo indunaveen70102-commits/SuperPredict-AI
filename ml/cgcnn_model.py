@@ -1,8 +1,11 @@
-"""Genuine Crystal Graph Convolutional Neural Network (CGCNN) using PyTorch Geometric.
+"""Genuine Crystal Graph Convolutional Neural Network (CGCNN) with PyTorch training & NumPy inference.
 
 Implements crystal structure validation (CIF parsing via Pymatgen), crystal graph
-construction with Gaussian distance expansion, and the CGCNN architecture
-(Xie & Grossman, Phys. Rev. Lett. 120, 145301, 2018) using `torch_geometric.nn.CGConv`.
+construction with Gaussian distance expansion, the CGCNN architecture
+(Xie & Grossman, Phys. Rev. Lett. 120, 145301, 2018) using `torch_geometric.nn.CGConv`
+for offline training, and a mathematically equivalent pure-NumPy inference engine
+so lightweight cloud deployments (such as Render's 512 MB tier) can run real
+trained CGCNN inference without loading PyTorch into memory.
 """
 
 from __future__ import annotations
@@ -17,7 +20,7 @@ try:
     import torch
     import torch.nn as nn
     from torch_geometric.data import Data
-    from torch_geometric.nn import CGConv, global_mean_pool
+    from torch_geometric.nn import CGConv, global_max_pool, global_mean_pool
 
     TORCH_GEOMETRIC_AVAILABLE = True
 except ImportError:
@@ -26,10 +29,12 @@ except ImportError:
     Data = Any  # type: ignore[misc,assignment]
     CGConv = None  # type: ignore[assignment]
     global_mean_pool = None  # type: ignore[assignment]
+    global_max_pool = None  # type: ignore[assignment]
     TORCH_GEOMETRIC_AVAILABLE = False
 
-NODE_FEATURE_DIM = 9
+NODE_FEATURE_DIM = 15
 EDGE_RBF_DIM = 40
+GLOBAL_FEATURE_DIM = 2
 RADIUS_CUTOFF = 6.0
 MAX_NEIGHBORS = 12
 MAX_SUPPORTED_Z = 103
@@ -50,38 +55,56 @@ def _safe_float(val: Any, default: float) -> float:
 
 
 def element_node_features(el: Element) -> list[float]:
-    """Extract 9 normalized atomic descriptors for a Pymatgen Element."""
+    """Extract 15 normalized atomic & electronic descriptors for a Pymatgen Element."""
     z = float(el.Z)
     group = _safe_float(getattr(el, "group", None), 10.0)
     row = _safe_float(getattr(el, "row", None), 4.0)
     electroneg = _safe_float(getattr(el, "X", None), 1.8)
     mass = _safe_float(getattr(el, "atomic_mass", None), 50.0)
-    # covalent_radius may not exist directly on all Element versions; use atomic_radius fallback
     radius = _safe_float(getattr(el, "atomic_radius", None), 1.4)
-    # Approximate valence electrons from electronic structure or group
-    try:
-        val_electrons = sum(el.valence[1] if isinstance(el.valence, tuple) else 0 for _ in [0])
-        if val_electrons <= 0:
-            val_electrons = min(group, 12.0)
-    except Exception:
-        val_electrons = min(group, 12.0)
-    ie = _safe_float(getattr(el, "ionization_energy", None), 7.5)
     mendeleev = _safe_float(getattr(el, "mendeleev_no", None), 50.0)
+    ie = _safe_float(getattr(el, "ionization_energy", None), 7.5)
+    ea = _safe_float(getattr(el, "electron_affinity", None), 0.5)
+
+    es = str(getattr(el, "electronic_structure", ""))
+    s_e = p_e = d_e = f_e = 0.0
+    for token in es.split("."):
+        if len(token) >= 3 and token[1] in "spdf":
+            cnt = _safe_float(token[2:], 0.0)
+            if token[1] == "s":
+                s_e = cnt
+            elif token[1] == "p":
+                p_e = cnt
+            elif token[1] == "d":
+                d_e = cnt
+            elif token[1] == "f":
+                f_e = cnt
 
     return [
         z / 103.0,
         group / 18.0,
         row / 7.0,
         electroneg / 4.0,
-        mass / 250.0,
+        math.log1p(max(0.0, mass)) / 6.0,
         radius / 2.5,
-        float(val_electrons) / 18.0,
-        ie / 25.0,
         mendeleev / 103.0,
+        ie / 25.0,
+        ea / 4.0,
+        s_e / 2.0,
+        p_e / 6.0,
+        d_e / 10.0,
+        f_e / 14.0,
+        1.0 if getattr(el, "is_metal", False) else 0.0,
+        1.0 if getattr(el, "is_transition_metal", False) else 0.0,
     ]
 
 
-def gaussian_rbf(distances: np.ndarray, d_min: float = 0.0, d_max: float = RADIUS_CUTOFF, n_bins: int = EDGE_RBF_DIM) -> np.ndarray:
+def gaussian_rbf(
+    distances: np.ndarray,
+    d_min: float = 0.0,
+    d_max: float = RADIUS_CUTOFF,
+    n_bins: int = EDGE_RBF_DIM,
+) -> np.ndarray:
     """Expand interatomic distances into a Gaussian radial basis."""
     centers = np.linspace(d_min, d_max, n_bins, dtype=np.float32)
     sigma = 0.25
@@ -89,12 +112,8 @@ def gaussian_rbf(distances: np.ndarray, d_min: float = 0.0, d_max: float = RADIU
     return np.exp(-(diff ** 2) / (sigma ** 2)).astype(np.float32)
 
 
-def structure_to_graph(structure: Structure, y_value: float | None = None) -> Data:
-    """Convert a Pymatgen Structure into a PyTorch Geometric crystal graph Data object."""
-    if not TORCH_GEOMETRIC_AVAILABLE:
-        raise RuntimeError(
-            "PyTorch and PyTorch Geometric are required for 3D crystal graph construction."
-        )
+def structure_to_numpy_graph(structure: Structure) -> dict[str, np.ndarray]:
+    """Convert a Pymatgen Structure into NumPy crystal graph arrays (zero PyTorch required)."""
     if len(structure) == 0:
         raise CIFValidationError("Crystal structure contains zero atomic sites.")
     if len(structure) > 500:
@@ -104,7 +123,6 @@ def structure_to_graph(structure: Structure, y_value: float | None = None) -> Da
 
     node_feats: list[list[float]] = []
     for site in structure:
-        # Handle disordered sites by taking the majority occupancy species
         species = max(site.species.items(), key=lambda kv: kv[1])[0]
         el = Element(species.symbol) if hasattr(species, "symbol") else Element(str(species))
         if el.Z < 1 or el.Z > MAX_SUPPORTED_Z:
@@ -121,7 +139,6 @@ def structure_to_graph(structure: Structure, y_value: float | None = None) -> Da
     for i, nbrs in enumerate(all_nbrs):
         nbrs_sorted = sorted(nbrs, key=lambda x: x.nn_distance)[:MAX_NEIGHBORS]
         if not nbrs_sorted:
-            # Self-loop fallback for isolated site
             src_idx.append(i)
             dst_idx.append(i)
             dists.append(0.0)
@@ -131,13 +148,42 @@ def structure_to_graph(structure: Structure, y_value: float | None = None) -> Da
                 dst_idx.append(int(nbr.index))
                 dists.append(float(nbr.nn_distance))
 
-    x_tensor = torch.tensor(node_feats, dtype=torch.float32)
-    edge_index = torch.tensor([src_idx, dst_idx], dtype=torch.long)
-    edge_attr = torch.tensor(gaussian_rbf(np.array(dists, dtype=np.float32)), dtype=torch.float32)
+    vol_pa = float(structure.volume) / max(1, len(structure))
+    dens = float(structure.density)
+    g_feats = [math.log1p(max(0.0, vol_pa)) / 5.0, math.log1p(max(0.0, dens)) / 4.0]
 
-    data = Data(x=x_tensor, edge_index=edge_index, edge_attr=edge_attr)
+    return {
+        "x": np.array(node_feats, dtype=np.float32),
+        "edge_index": np.array([src_idx, dst_idx], dtype=np.int64),
+        "edge_attr": gaussian_rbf(np.array(dists, dtype=np.float32)),
+        "u": np.array([g_feats], dtype=np.float32),
+    }
+
+
+def structure_to_graph(
+    structure: Structure,
+    y_value: float | None = None,
+    wlog_value: float | None = None,
+    lamb_value: float | None = None,
+) -> Data:
+    """Convert a Pymatgen Structure into a PyTorch Geometric crystal graph Data object."""
+    if not TORCH_GEOMETRIC_AVAILABLE:
+        raise RuntimeError(
+            "PyTorch and PyTorch Geometric are required to construct PyG Data graphs."
+        )
+    np_graph = structure_to_numpy_graph(structure)
+    data = Data(
+        x=torch.tensor(np_graph["x"], dtype=torch.float32),
+        edge_index=torch.tensor(np_graph["edge_index"], dtype=torch.long),
+        edge_attr=torch.tensor(np_graph["edge_attr"], dtype=torch.float32),
+        u=torch.tensor(np_graph["u"], dtype=torch.float32),
+    )
     if y_value is not None:
         data.y = torch.tensor([float(y_value)], dtype=torch.float32)
+    if wlog_value is not None:
+        data.wlog = torch.tensor([float(wlog_value)], dtype=torch.float32)
+    if lamb_value is not None:
+        data.lamb = torch.tensor([float(lamb_value)], dtype=torch.float32)
     return data
 
 
@@ -170,6 +216,68 @@ def jarvis_atoms_to_structure(atoms_dict: dict[str, Any]) -> Structure:
     )
 
 
+def _silu_np(x: np.ndarray) -> np.ndarray:
+    return x * (1.0 / (1.0 + np.exp(-np.clip(x, -60.0, 60.0))))
+
+
+def _sigmoid_np(x: np.ndarray) -> np.ndarray:
+    return 1.0 / (1.0 + np.exp(-np.clip(x, -60.0, 60.0)))
+
+
+def _softplus_np(x: np.ndarray) -> np.ndarray:
+    return np.logaddexp(0.0, x)
+
+
+def _layer_norm_np(x: np.ndarray, weight: np.ndarray, bias: np.ndarray, eps: float = 1e-5) -> np.ndarray:
+    mean = x.mean(axis=-1, keepdims=True)
+    var = x.var(axis=-1, keepdims=True)
+    return ((x - mean) / np.sqrt(var + eps)) * weight + bias
+
+
+def predict_cgcnn_numpy(
+    weights: dict[str, np.ndarray],
+    graph_np: dict[str, np.ndarray],
+    num_conv: int = 3,
+) -> float:
+    """Pure-NumPy forward pass matching CGCNNSuperconNet.eval() identically."""
+    x = graph_np["x"] @ weights["node_embedding.0.weight"].T + weights["node_embedding.0.bias"]
+    x = _silu_np(x)
+
+    src = graph_np["edge_index"][0]
+    dst = graph_np["edge_index"][1]
+    edge_attr = graph_np["edge_attr"]
+    num_nodes = x.shape[0]
+    counts = np.bincount(dst, minlength=num_nodes).astype(np.float32)[:, None]
+    counts = np.maximum(counts, 1.0)
+
+    for idx in range(num_conv):
+        # PyG CGConv concatenates [x_i (target=dst), x_j (source=src), edge_attr]
+        z = np.concatenate([x[dst], x[src], edge_attr], axis=-1)
+        f_lin = z @ weights[f"convs.{idx}.lin_f.weight"].T + weights[f"convs.{idx}.lin_f.bias"]
+        s_lin = z @ weights[f"convs.{idx}.lin_s.weight"].T + weights[f"convs.{idx}.lin_s.bias"]
+        msg = _sigmoid_np(f_lin) * _softplus_np(s_lin)
+        aggr = np.zeros_like(x, dtype=np.float32)
+        np.add.at(aggr, dst, msg)
+        aggr = aggr / counts  # aggr="mean"
+        # PyG CGConv.forward returns (aggr + x), and CGCNNSuperconNet adds another residual (+ x)
+        x = _layer_norm_np(
+            2.0 * x + aggr,
+            weights[f"norms.{idx}.weight"],
+            weights[f"norms.{idx}.bias"],
+        )
+
+    p_mean = x.mean(axis=0, keepdims=True)
+    p_max = x.max(axis=0, keepdims=True)
+    feat = np.concatenate([p_mean, p_max, graph_np["u"]], axis=-1)
+
+    h = feat @ weights["head_tc.0.weight"].T + weights["head_tc.0.bias"]
+    h = _silu_np(h)
+    h = h @ weights["head_tc.2.weight"].T + weights["head_tc.2.bias"]
+    h = _silu_np(h)
+    out = h @ weights["head_tc.4.weight"].T + weights["head_tc.4.bias"]
+    return float(out.squeeze())
+
+
 if TORCH_GEOMETRIC_AVAILABLE:
 
     class CGCNNSuperconNet(nn.Module):
@@ -181,31 +289,38 @@ if TORCH_GEOMETRIC_AVAILABLE:
             edge_dim: int = EDGE_RBF_DIM,
             hidden_dim: int = 64,
             num_conv: int = 3,
+            global_dim: int = GLOBAL_FEATURE_DIM,
         ) -> None:
             super().__init__()
             self.node_embedding = nn.Sequential(
                 nn.Linear(node_in_dim, hidden_dim),
-                nn.Softplus(),
+                nn.SiLU(),
             )
             self.convs = nn.ModuleList(
                 [
-                    CGConv(channels=hidden_dim, dim=edge_dim, aggr="add", batch_norm=True)
+                    CGConv(channels=hidden_dim, dim=edge_dim, aggr="mean", batch_norm=False)
                     for _ in range(num_conv)
                 ]
             )
-            self.head = nn.Sequential(
-                nn.Linear(hidden_dim, 32),
-                nn.Softplus(),
+            self.norms = nn.ModuleList([nn.LayerNorm(hidden_dim) for _ in range(num_conv)])
+            self.head_tc = nn.Sequential(
+                nn.Linear(hidden_dim * 2 + global_dim, 64),
+                nn.SiLU(),
+                nn.Linear(64, 32),
+                nn.SiLU(),
                 nn.Linear(32, 1),
             )
+            self.head_aux = nn.Linear(hidden_dim * 2 + global_dim, 2)
 
-        def forward(self, data: Data) -> torch.Tensor:
+        def forward(self, data: Data) -> tuple[torch.Tensor, torch.Tensor]:
             x = self.node_embedding(data.x)
-            for conv in self.convs:
-                x = x + conv(x, data.edge_index, data.edge_attr)
-            pooled = global_mean_pool(x, data.batch)
-            out = self.head(pooled)
-            return out.squeeze(-1)
+            for conv, norm in zip(self.convs, self.norms):
+                x = norm(x + conv(x, data.edge_index, data.edge_attr))
+            feat = torch.cat(
+                [global_mean_pool(x, data.batch), global_max_pool(x, data.batch), data.u],
+                dim=-1,
+            )
+            return self.head_tc(feat).squeeze(-1), self.head_aux(feat)
 
 else:
 

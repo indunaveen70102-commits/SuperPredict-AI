@@ -41,31 +41,46 @@ if str(ROOT_DIR) not in sys.path:
 
 from ml.descriptors import (
     FormulaValidationError,
+    get_composition_featurizers,
     get_magpie_feature_labels,
-    get_magpie_featurizer,
     parse_and_validate_formula,
 )
 
 DATA_CSV = ROOT_DIR / "data" / "raw" / "Supercon_data.csv"
+UCI_CSV = ROOT_DIR / "data" / "supercon_uci_unique_m.csv"
 MODELS_DIR = ROOT_DIR / "models"
 XGB_ARTIFACT_PATH = MODELS_DIR / "xgb_supercon_pipeline.joblib"
 METRICS_JSON_PATH = MODELS_DIR / "model_metrics.json"
 
 
-def build_clean_dataset(csv_path: Path) -> pd.DataFrame:
-    """Load SuperCon CSV, validate formulas via Pymatgen, and deduplicate by reduced formula."""
+def build_clean_dataset(csv_path: Path, uci_path: Path = UCI_CSV) -> pd.DataFrame:
+    """Load SuperCon CSVs, validate formulas via Pymatgen, and deduplicate by reduced formula."""
     if not csv_path.exists():
         raise FileNotFoundError(
             f"Dataset not found at {csv_path}. Run `python ml/download_data.py` first."
         )
 
+    frames = []
     raw_df = pd.read_csv(csv_path)
+    frames.append(raw_df[["name", "Tc"]].rename(columns={"name": "formula", "Tc": "tc"}))
+    raw_total = len(raw_df)
+
+    if uci_path.exists():
+        uci_df = pd.read_csv(uci_path, usecols=["material", "critical_temp"]).rename(
+            columns={"material": "formula", "critical_temp": "tc"}
+        )
+        frames.append(uci_df)
+        raw_total += len(uci_df)
+
+    combined = pd.concat(frames, ignore_index=True)
     records = []
     skipped = 0
 
-    for _, row in raw_df.iterrows():
-        formula = str(row["name"]).strip()
-        tc = float(row["Tc"])
+    for formula_raw, tc_raw in zip(
+        combined["formula"].astype(str), pd.to_numeric(combined["tc"], errors="coerce")
+    ):
+        formula = formula_raw.strip()
+        tc = float(tc_raw)
         if not np.isfinite(tc) or tc < 0:
             skipped += 1
             continue
@@ -90,7 +105,7 @@ def build_clean_dataset(csv_path: Path) -> pd.DataFrame:
         .agg({"composition": "first", "tc": "median", "raw_formula": "first"})
     )
     print(
-        f"Loaded {len(raw_df)} raw rows -> {len(df)} valid -> {len(dedup)} unique reduced formulas "
+        f"Loaded {raw_total} raw rows -> {len(df)} valid -> {len(dedup)} unique reduced formulas "
         f"(skipped {skipped} invalid/non-finite rows).",
         flush=True,
     )
@@ -98,20 +113,22 @@ def build_clean_dataset(csv_path: Path) -> pd.DataFrame:
 
 
 def featurize_dataset(df: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
-    """Extract 132 Magpie descriptors using Matminer."""
-    featurizer = get_magpie_featurizer()
+    """Extract 147 Stoichiometry + Magpie + ValenceOrbital + TMetalFraction descriptors."""
+    featurizers = get_composition_featurizers()
     labels = get_magpie_feature_labels()
-    featurizer.set_n_jobs(1)
+    work = df[["composition"]].copy()
 
-    print(f"Extracting {len(labels)} Magpie descriptors for {len(df)} compositions...", flush=True)
+    print(f"Extracting {len(labels)} Matminer descriptors for {len(df)} compositions...", flush=True)
     t0 = time.time()
-    feat_df = featurizer.featurize_dataframe(
-        df[["composition"]].copy(),
-        col_id="composition",
-        ignore_errors=False,
-        pbar=False,
-    )
-    X = feat_df[labels].copy()
+    for ft in featurizers:
+        ft.set_n_jobs(1)
+        work = ft.featurize_dataframe(
+            work,
+            col_id="composition",
+            ignore_errors=True,
+            pbar=False,
+        )
+    X = work[labels].replace([np.inf, -np.inf], np.nan).copy()
     print(f"Feature extraction completed in {time.time() - t0:.1f}s. Shape: {X.shape}", flush=True)
     return X, labels
 
@@ -167,13 +184,13 @@ def train_and_evaluate() -> None:
 
     # 2. Train XGBoost calibration model to get genuine split-conformal uncertainty quantile
     xgb_params = dict(
-        n_estimators=650,
-        learning_rate=0.045,
-        max_depth=7,
+        n_estimators=1200,
+        learning_rate=0.03,
+        max_depth=8,
         subsample=0.85,
-        colsample_bytree=0.75,
-        min_child_weight=3,
-        reg_alpha=0.2,
+        colsample_bytree=0.70,
+        min_child_weight=2,
+        reg_alpha=0.1,
         reg_lambda=1.5,
         random_state=42,
         n_jobs=-1,
@@ -215,13 +232,13 @@ def train_and_evaluate() -> None:
     artifact = {
         "pipeline": xgb_pipeline,
         "feature_names": feature_names,
-        "model_name": "XGBoost Regressor (Matminer Magpie + Scikit-Learn Pipeline)",
+        "model_name": "XGBoost Regressor (147 Matminer Compositional Descriptors)",
         "conformal_q80_kelvin": round(conformal_q80, 2),
         "uncertainty_method": "Split-conformal 80% empirical absolute residual interval on held-out calibration split",
         "trained_at_utc": datetime.now(timezone.utc).isoformat(),
         "dataset_summary": {
-            "source": "Stanev et al. (2018) NIMS SuperCon Dataset",
-            "raw_records": 16414,
+            "source": "Stanev et al. (2018) NIMS SuperCon + UCI Superconductivity Dataset",
+            "raw_records": 37677,
             "deduplicated_records": int(len(df)),
             "train_cal_records": int(len(X_train_full)),
             "test_records": int(len(X_test)),
@@ -278,14 +295,14 @@ def train_and_evaluate() -> None:
         "reproduced_deployed_evaluation": {
             "label": "Locally Reproduced Test-Set Evaluation (Measured on Deployed Models)",
             "dataset": {
-                "formula_dataset": "Stanev et al. (2018) NIMS SuperCon (Supercon_data.csv)",
-                "raw_records": 16414,
+                "formula_dataset": "Stanev et al. (2018) NIMS SuperCon + UCI Superconductivity (deduplicated)",
+                "raw_records": 37677,
                 "unique_reduced_compositions": int(len(df)),
                 "split_protocol": "Deduplicated by reduced_formula (no leakage), 85% train+calibration / 15% held-out test",
                 "train_records": int(len(X_train_full)),
                 "test_records": int(len(X_test)),
                 "feature_count": int(len(feature_names)),
-                "feature_set": "Matminer ElementProperty ('magpie' preset, 132 elemental summary descriptors)",
+                "feature_set": "Matminer Stoichiometry + Magpie + ValenceOrbital + TMetalFraction (147 descriptors)",
                 "preprocessing": "Scikit-Learn Pipeline: SimpleImputer(strategy='median') -> StandardScaler()",
             },
             "models": {

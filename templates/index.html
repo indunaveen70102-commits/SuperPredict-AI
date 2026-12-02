@@ -298,7 +298,7 @@
           <div class="flow-step" role="listitem">
             <div class="flow-badge">STEP 3</div>
             <h3>Feature Extraction</h3>
-            <p><strong>Matminer</strong> converts composition into 132 numerical <strong>Magpie</strong> physical/chemical descriptors.</p>
+            <p><strong>Matminer</strong> converts composition into 147 numerical physical/chemical descriptors (Stoichiometry, Magpie, ValenceOrbital, TMetalFraction).</p>
           </div>
           <div class="flow-arrow" aria-hidden="true">→</div>
 
@@ -380,7 +380,7 @@
           <div class="alert-box alert-error hidden" id="formulaErrorBox" role="alert"></div>
           <div class="loading-box hidden" id="formulaLoadingBox" aria-live="polite">
             <span class="spinner spinner-dark"></span>
-            <span>Parsing composition with Pymatgen, extracting 132 Magpie descriptors, and running trained XGBoost model...</span>
+            <span>Parsing composition with Pymatgen, extracting 147 Matminer descriptors, and running trained XGBoost model...</span>
           </div>
         </div>
 
@@ -429,7 +429,7 @@
           <div class="alert-box alert-error hidden" id="cifErrorBox" role="alert"></div>
           <div class="loading-box hidden" id="cifLoadingBox" aria-live="polite">
             <span class="spinner spinner-dark"></span>
-            <span>Parsing CIF lattice with Pymatgen, building 3D neighbor graph, and running PyTorch Geometric CGCNN...</span>
+            <span>Parsing CIF lattice with Pymatgen, building 3D crystal graph, and running trained CGCNN model...</span>
           </div>
         </div>
 

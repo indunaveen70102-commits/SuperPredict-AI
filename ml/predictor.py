@@ -28,7 +28,9 @@ from ml.cgcnn_model import (
     CIFValidationError,
     TORCH_GEOMETRIC_AVAILABLE,
     parse_cif_to_structure,
+    predict_cgcnn_numpy,
     structure_to_graph,
+    structure_to_numpy_graph,
 )
 from ml.descriptors import (
     FormulaValidationError,
@@ -40,6 +42,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 MODELS_DIR = ROOT_DIR / "models"
 XGB_ARTIFACT_PATH = MODELS_DIR / "xgb_supercon_pipeline.joblib"
 CGCNN_CKPT_PATH = MODELS_DIR / "cgcnn_supercon.pt"
+CGCNN_NPZ_PATH = MODELS_DIR / "cgcnn_supercon_weights.npz"
 METRICS_JSON_PATH = MODELS_DIR / "model_metrics.json"
 SAMPLE_CIF_DIR = ROOT_DIR / "data" / "sample_cifs"
 
@@ -87,19 +90,51 @@ def get_xgb_artifact(model_path: Path | None = None) -> dict[str, Any]:
 
 
 def get_cgcnn_bundle(ckpt_path: Path | None = None) -> dict[str, Any]:
-    """Load and cache the trained PyTorch Geometric CGCNN checkpoint."""
+    """Load and cache the trained CGCNN weights (NumPy backend first, PyTorch fallback)."""
     global _cgcnn_bundle
-    if not TORCH_AVAILABLE or not TORCH_GEOMETRIC_AVAILABLE or CGCNNSuperconNet is None:
-        raise ModelUnavailableError(
-            "3D crystal structure prediction (CGCNN) is disabled in this lightweight deployment because PyTorch is not installed."
-        )
-    target_path = ckpt_path or CGCNN_CKPT_PATH
     if ckpt_path is None and _cgcnn_bundle is not None:
         return _cgcnn_bundle
 
     with _lock:
         if ckpt_path is None and _cgcnn_bundle is not None:
             return _cgcnn_bundle
+
+        # Prefer lightweight NumPy weights when using the default path (even if app.py passes CGCNN_CKPT_PATH)
+        # or when a .npz path is passed directly.
+        is_default_target = ckpt_path is None or ckpt_path.resolve() == CGCNN_CKPT_PATH.resolve()
+        use_npz = (is_default_target and CGCNN_NPZ_PATH.exists()) or (
+            ckpt_path is not None and ckpt_path.suffix == ".npz"
+        )
+        if use_npz:
+            npz_target = CGCNN_NPZ_PATH if is_default_target else ckpt_path
+            assert npz_target is not None
+            if not npz_target.exists():
+                raise ModelUnavailableError(
+                    f"Trained CGCNN weights were not found at {npz_target}. "
+                    "3D crystal structure prediction is currently unavailable."
+                )
+            try:
+                with np.load(npz_target) as data:
+                    weights = {k: data[k] for k in data.files if not k.startswith("__")}
+                    num_conv = int(data["__num_conv__"][0]) if "__num_conv__" in data.files else 3
+                bundle = {
+                    "backend": "numpy",
+                    "weights": weights,
+                    "num_conv": num_conv,
+                    "model_name": "CGCNN (Crystal Graph Convolutional Neural Network)",
+                }
+                if ckpt_path is None:
+                    _cgcnn_bundle = bundle
+                return bundle
+            except Exception as exc:
+                raise ModelUnavailableError(f"Trained CGCNN NumPy weights could not be loaded: {exc}") from exc
+
+        # Fallback to PyTorch checkpoint (.pt) when explicitly requested or when .npz is absent.
+        if not TORCH_AVAILABLE or not TORCH_GEOMETRIC_AVAILABLE or CGCNNSuperconNet is None:
+            raise ModelUnavailableError(
+                "3D crystal structure prediction (CGCNN) checkpoint is unavailable."
+            )
+        target_path = ckpt_path or CGCNN_CKPT_PATH
         if not target_path.exists():
             raise ModelUnavailableError(
                 f"Trained CGCNN checkpoint was not found at {target_path}. "
@@ -113,13 +148,14 @@ def get_cgcnn_bundle(ckpt_path: Path | None = None) -> dict[str, Any]:
                 edge_dim=arch["edge_dim"],
                 hidden_dim=arch["hidden_dim"],
                 num_conv=arch["num_conv"],
+                global_dim=arch.get("global_dim", 2),
             )
             model.load_state_dict(ckpt["model_state_dict"])
             model.eval()
         except Exception as exc:
             raise ModelUnavailableError(f"Trained CGCNN model could not be loaded: {exc}") from exc
 
-        bundle = {"model": model, "meta": ckpt}
+        bundle = {"backend": "torch", "model": model, "meta": ckpt}
         if ckpt_path is None:
             _cgcnn_bundle = bundle
         return bundle
@@ -204,18 +240,23 @@ def _build_scientific_analysis(
         )
 
     if input_mode == "formula":
+        n_desc = (
+            descriptor_summary.get("total_descriptor_count", 147)
+            if descriptor_summary
+            else 147
+        )
         ml_role = (
-            f"{model_name} evaluated 132 compositional descriptors across a gradient-boosted ensemble "
-            "trained on deduplicated experimental records from the NIMS SuperCon database (Stanev et al., 2018)."
+            f"{model_name} evaluated {n_desc} compositional descriptors across a gradient-boosted ensemble "
+            "trained on deduplicated experimental records from NIMS SuperCon (Stanev et al., 2018 & UCI SuperCon)."
         )
         descriptors_text = (
-            f"132 Matminer Magpie descriptors were computed from atomic fractions, including mean atomic weight "
+            f"{n_desc} Matminer descriptors (Stoichiometry, Magpie, ValenceOrbital, TMetalFraction) were computed from atomic fractions, including mean atomic weight "
             f"({descriptor_summary.get('mean_atomic_weight')} u), mean electronegativity "
             f"({descriptor_summary.get('mean_electronegativity')}), mean valence electrons "
             f"({descriptor_summary.get('mean_valence_electrons')}), and mean covalent radius "
             f"({descriptor_summary.get('mean_covalent_radius')} pm)."
             if descriptor_summary
-            else "132 Matminer Magpie elemental composition descriptors."
+            else f"{n_desc} Matminer compositional descriptors."
         )
         limitations = (
             "Computational prediction only — NOT experimental confirmation. Chemical composition alone omits "
@@ -319,16 +360,25 @@ def predict_from_cif(cif_text: str, ckpt_path: Path | None = None) -> dict[str, 
     """Parse CIF crystal structure, construct crystal graph, and predict Tc using CGCNN."""
     structure = parse_cif_to_structure(cif_text)
     bundle = get_cgcnn_bundle(ckpt_path=ckpt_path)
-    graph = structure_to_graph(structure)
 
-    model = bundle["model"]
-    meta = bundle["meta"]
-    model_name = meta.get("model_name", "CGCNN (PyTorch Geometric)")
-
-    # Assign batch index 0 for single-graph inference
-    graph.batch = torch.zeros(graph.x.size(0), dtype=torch.long)
-    with torch.no_grad():
-        raw_pred = float(model(graph).item())
+    if bundle.get("backend") == "numpy":
+        np_graph = structure_to_numpy_graph(structure)
+        num_edges = int(np_graph["edge_index"].shape[1])
+        model_name = bundle.get("model_name", "CGCNN (Crystal Graph Convolutional Neural Network)")
+        raw_pred = predict_cgcnn_numpy(
+            bundle["weights"],
+            np_graph,
+            num_conv=bundle.get("num_conv", 3),
+        )
+    else:
+        graph = structure_to_graph(structure)
+        num_edges = int(graph.edge_index.size(1))
+        model = bundle["model"]
+        meta = bundle["meta"]
+        model_name = meta.get("model_name", "CGCNN (PyTorch Geometric)")
+        graph.batch = torch.zeros(graph.x.size(0), dtype=torch.long)
+        with torch.no_grad():
+            raw_pred = float(model(graph)[0].item())
 
     tc_kelvin = max(0.0, raw_pred)
     tc_celsius = tc_kelvin - KELVIN_TO_CELSIUS_OFFSET
@@ -373,7 +423,7 @@ def predict_from_cif(cif_text: str, ckpt_path: Path | None = None) -> dict[str, 
         "num_elements": len(elements),
         "crystal_info": {
             "num_sites": len(structure),
-            "num_edges": int(graph.edge_index.size(1)),
+            "num_edges": num_edges,
             "lattice_a_angstrom": round(float(structure.lattice.a), 3),
             "lattice_b_angstrom": round(float(structure.lattice.b), 3),
             "lattice_c_angstrom": round(float(structure.lattice.c), 3),

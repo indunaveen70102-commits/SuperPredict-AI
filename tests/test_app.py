@@ -191,7 +191,7 @@ def test_lightweight_mode_without_torch_works_for_predict_and_health(monkeypatch
         assert health.status_code == 200
         health_data = health.get_json()
         assert health_data["models"]["xgboost_formula"] == "ready"
-        assert health_data["models"]["cgcnn_cif"] == "unavailable"
+        assert health_data["models"]["cgcnn_cif"] == "ready"
 
         pred = c.post("/predict", json={"formula": "MgB2"})
         assert pred.status_code == 200
@@ -199,5 +199,36 @@ def test_lightweight_mode_without_torch_works_for_predict_and_health(monkeypatch
 
         cif_text = (SAMPLE_CIF_DIR / "MgB2.cif").read_text(encoding="utf-8")
         cif_resp = c.post("/predict-cif", json={"cif_content": cif_text})
-        assert cif_resp.status_code == 503
-        assert cif_resp.get_json()["prediction_status"] == "unavailable"
+        assert cif_resp.status_code == 200
+        assert cif_resp.get_json()["prediction_status"] == "success"
+        assert cif_resp.get_json()["predicted_tc_kelvin"] >= 0.0
+
+
+def test_cgcnn_numpy_matches_pytorch_checkpoint():
+    import numpy as np
+    import torch
+    from ml.cgcnn_model import (
+        CGCNNSuperconNet,
+        parse_cif_to_structure,
+        predict_cgcnn_numpy,
+        structure_to_graph,
+        structure_to_numpy_graph,
+    )
+    from ml.predictor import CGCNN_NPZ_PATH
+
+    ckpt = torch.load(CGCNN_CKPT_PATH, map_location="cpu", weights_only=False)
+    arch = ckpt["arch"]
+    model = CGCNNSuperconNet(**arch)
+    model.load_state_dict(ckpt["model_state_dict"])
+    model.eval()
+
+    with np.load(CGCNN_NPZ_PATH) as npz:
+        weights = {k: npz[k] for k in npz.files if not k.startswith("__")}
+
+    s = parse_cif_to_structure((SAMPLE_CIF_DIR / "MgB2.cif").read_text(encoding="utf-8"))
+    g = structure_to_graph(s)
+    g.batch = torch.zeros(g.x.size(0), dtype=torch.long)
+    with torch.no_grad():
+        torch_tc = float(model(g)[0].item())
+    numpy_tc = predict_cgcnn_numpy(weights, structure_to_numpy_graph(s), num_conv=arch["num_conv"])
+    assert abs(torch_tc - numpy_tc) < 1e-4
