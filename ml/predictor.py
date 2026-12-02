@@ -14,11 +14,19 @@ from typing import Any
 
 import joblib
 import numpy as np
-import torch
+
+try:
+    import torch
+
+    TORCH_AVAILABLE = True
+except ImportError:
+    torch = None  # type: ignore[assignment]
+    TORCH_AVAILABLE = False
 
 from ml.cgcnn_model import (
     CGCNNSuperconNet,
     CIFValidationError,
+    TORCH_GEOMETRIC_AVAILABLE,
     parse_cif_to_structure,
     structure_to_graph,
 )
@@ -81,6 +89,10 @@ def get_xgb_artifact(model_path: Path | None = None) -> dict[str, Any]:
 def get_cgcnn_bundle(ckpt_path: Path | None = None) -> dict[str, Any]:
     """Load and cache the trained PyTorch Geometric CGCNN checkpoint."""
     global _cgcnn_bundle
+    if not TORCH_AVAILABLE or not TORCH_GEOMETRIC_AVAILABLE or CGCNNSuperconNet is None:
+        raise ModelUnavailableError(
+            "3D crystal structure prediction (CGCNN) is disabled in this lightweight deployment because PyTorch is not installed."
+        )
     target_path = ckpt_path or CGCNN_CKPT_PATH
     if ckpt_path is None and _cgcnn_bundle is not None:
         return _cgcnn_bundle
@@ -306,8 +318,8 @@ def predict_from_formula(formula: str, model_path: Path | None = None) -> dict[s
 def predict_from_cif(cif_text: str, ckpt_path: Path | None = None) -> dict[str, Any]:
     """Parse CIF crystal structure, construct crystal graph, and predict Tc using CGCNN."""
     structure = parse_cif_to_structure(cif_text)
-    graph = structure_to_graph(structure)
     bundle = get_cgcnn_bundle(ckpt_path=ckpt_path)
+    graph = structure_to_graph(structure)
 
     model = bundle["model"]
     meta = bundle["meta"]

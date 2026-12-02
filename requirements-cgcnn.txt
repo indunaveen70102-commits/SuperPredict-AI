@@ -1,3 +1,5 @@
-# Optional PyTorch dependency for local CGCNN (3D CIF crystal graph) extension.
-# Not required for the primary composition-based XGBoost + Magpie web app or Render deployment.
-torch>=2.1.0
+# Optional PyTorch + PyTorch Geometric dependencies for local or Docker 3D CIF CGCNN inference.
+# Excluded from requirements.txt so Render's 512 MB free tier runs /predict comfortably in low memory.
+torch==2.15.0+cpu; platform_system == "Windows"
+torch>=2.2.0; platform_system != "Windows"
+torch_geometric==2.8.1

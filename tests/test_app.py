@@ -178,3 +178,26 @@ def test_cgcnn_missing_checkpoint_returns_unavailable(tmp_path):
         resp = c.post("/predict-cif", json={"cif_content": cif_text})
         assert resp.status_code == 503
         assert resp.get_json()["prediction_status"] == "unavailable"
+
+
+def test_lightweight_mode_without_torch_works_for_predict_and_health(monkeypatch):
+    import ml.predictor as predictor_mod
+
+    reset_model_cache()
+    monkeypatch.setattr(predictor_mod, "TORCH_AVAILABLE", False)
+    app = create_app({"TESTING": True})
+    with app.test_client() as c:
+        health = c.get("/health")
+        assert health.status_code == 200
+        health_data = health.get_json()
+        assert health_data["models"]["xgboost_formula"] == "ready"
+        assert health_data["models"]["cgcnn_cif"] == "unavailable"
+
+        pred = c.post("/predict", json={"formula": "MgB2"})
+        assert pred.status_code == 200
+        assert pred.get_json()["prediction_status"] == "success"
+
+        cif_text = (SAMPLE_CIF_DIR / "MgB2.cif").read_text(encoding="utf-8")
+        cif_resp = c.post("/predict-cif", json={"cif_content": cif_text})
+        assert cif_resp.status_code == 503
+        assert cif_resp.get_json()["prediction_status"] == "unavailable"

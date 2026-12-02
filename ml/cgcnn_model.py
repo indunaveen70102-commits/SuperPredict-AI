@@ -11,11 +11,22 @@ import math
 from typing import Any
 
 import numpy as np
-import torch
-import torch.nn as nn
 from pymatgen.core import Element, Lattice, Structure
-from torch_geometric.data import Data
-from torch_geometric.nn import CGConv, global_mean_pool
+
+try:
+    import torch
+    import torch.nn as nn
+    from torch_geometric.data import Data
+    from torch_geometric.nn import CGConv, global_mean_pool
+
+    TORCH_GEOMETRIC_AVAILABLE = True
+except ImportError:
+    torch = None  # type: ignore[assignment]
+    nn = None  # type: ignore[assignment]
+    Data = Any  # type: ignore[misc,assignment]
+    CGConv = None  # type: ignore[assignment]
+    global_mean_pool = None  # type: ignore[assignment]
+    TORCH_GEOMETRIC_AVAILABLE = False
 
 NODE_FEATURE_DIM = 9
 EDGE_RBF_DIM = 40
@@ -80,6 +91,10 @@ def gaussian_rbf(distances: np.ndarray, d_min: float = 0.0, d_max: float = RADIU
 
 def structure_to_graph(structure: Structure, y_value: float | None = None) -> Data:
     """Convert a Pymatgen Structure into a PyTorch Geometric crystal graph Data object."""
+    if not TORCH_GEOMETRIC_AVAILABLE:
+        raise RuntimeError(
+            "PyTorch and PyTorch Geometric are required for 3D crystal graph construction."
+        )
     if len(structure) == 0:
         raise CIFValidationError("Crystal structure contains zero atomic sites.")
     if len(structure) > 500:
@@ -155,37 +170,43 @@ def jarvis_atoms_to_structure(atoms_dict: dict[str, Any]) -> Structure:
     )
 
 
-class CGCNNSuperconNet(nn.Module):
-    """Crystal Graph Convolutional Neural Network for Tc regression."""
+if TORCH_GEOMETRIC_AVAILABLE:
 
-    def __init__(
-        self,
-        node_in_dim: int = NODE_FEATURE_DIM,
-        edge_dim: int = EDGE_RBF_DIM,
-        hidden_dim: int = 64,
-        num_conv: int = 3,
-    ) -> None:
-        super().__init__()
-        self.node_embedding = nn.Sequential(
-            nn.Linear(node_in_dim, hidden_dim),
-            nn.Softplus(),
-        )
-        self.convs = nn.ModuleList(
-            [
-                CGConv(channels=hidden_dim, dim=edge_dim, aggr="add", batch_norm=True)
-                for _ in range(num_conv)
-            ]
-        )
-        self.head = nn.Sequential(
-            nn.Linear(hidden_dim, 32),
-            nn.Softplus(),
-            nn.Linear(32, 1),
-        )
+    class CGCNNSuperconNet(nn.Module):
+        """Crystal Graph Convolutional Neural Network for Tc regression."""
 
-    def forward(self, data: Data) -> torch.Tensor:
-        x = self.node_embedding(data.x)
-        for conv in self.convs:
-            x = x + conv(x, data.edge_index, data.edge_attr)
-        pooled = global_mean_pool(x, data.batch)
-        out = self.head(pooled)
-        return out.squeeze(-1)
+        def __init__(
+            self,
+            node_in_dim: int = NODE_FEATURE_DIM,
+            edge_dim: int = EDGE_RBF_DIM,
+            hidden_dim: int = 64,
+            num_conv: int = 3,
+        ) -> None:
+            super().__init__()
+            self.node_embedding = nn.Sequential(
+                nn.Linear(node_in_dim, hidden_dim),
+                nn.Softplus(),
+            )
+            self.convs = nn.ModuleList(
+                [
+                    CGConv(channels=hidden_dim, dim=edge_dim, aggr="add", batch_norm=True)
+                    for _ in range(num_conv)
+                ]
+            )
+            self.head = nn.Sequential(
+                nn.Linear(hidden_dim, 32),
+                nn.Softplus(),
+                nn.Linear(32, 1),
+            )
+
+        def forward(self, data: Data) -> torch.Tensor:
+            x = self.node_embedding(data.x)
+            for conv in self.convs:
+                x = x + conv(x, data.edge_index, data.edge_attr)
+            pooled = global_mean_pool(x, data.batch)
+            out = self.head(pooled)
+            return out.squeeze(-1)
+
+else:
+
+    CGCNNSuperconNet = None  # type: ignore[misc,assignment]
