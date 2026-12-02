@@ -1,5 +1,5 @@
 {
-  "updated_at_utc": "2026-12-02T10:33:46.518027+00:00",
+  "updated_at_utc": "2026-12-02T11:08:02.095406+00:00",
   "project_reported_benchmark": {
     "label": "Project Report Benchmark Values (Literature / Report Reference \u2014 Not Independently Verified by This Deployment)",
     "models": [
@@ -28,12 +28,12 @@
   "reproduced_deployed_evaluation": {
     "label": "Locally Reproduced Test-Set Evaluation (Measured on Deployed Models)",
     "dataset": {
-      "formula_dataset": "Stanev et al. (2018) NIMS SuperCon + UCI Superconductivity (deduplicated)",
-      "raw_records": 37677,
-      "unique_reduced_compositions": 19645,
+      "formula_dataset": "UCI Superconductivity Dataset (unique_m.csv / NIMS SuperCon)",
+      "raw_records": 21263,
+      "unique_reduced_compositions": 15295,
       "split_protocol": "Deduplicated by reduced_formula (no leakage), 85% train+calibration / 15% held-out test",
-      "train_records": 16698,
-      "test_records": 2947,
+      "train_records": 13000,
+      "test_records": 2295,
       "feature_count": 147,
       "feature_set": "Matminer Stoichiometry + Magpie + ValenceOrbital + TMetalFraction (147 descriptors)",
       "preprocessing": "Scikit-Learn Pipeline: SimpleImputer(strategy='median') -> StandardScaler()"
@@ -41,18 +41,18 @@
     "models": {
       "random_forest": {
         "name": "Random Forest Regressor",
-        "mae_k": 6.24,
-        "rmse_k": 11.11,
-        "r2": 0.8837,
-        "test_samples": 2947
+        "mae_k": 5.24,
+        "rmse_k": 9.06,
+        "r2": 0.9281,
+        "test_samples": 2295
       },
       "xgboost": {
         "name": "XGBoost Regressor (Deployed Primary Model)",
-        "mae_k": 5.65,
-        "rmse_k": 10.49,
-        "r2": 0.8963,
-        "conformal_q80_kelvin": 10.0,
-        "test_samples": 2947
+        "mae_k": 4.83,
+        "rmse_k": 8.8,
+        "r2": 0.9322,
+        "conformal_q80_kelvin": 8.03,
+        "test_samples": 2295
       },
       "cgcnn": {
         "name": "CGCNN (3D Crystal Graph Convolutional Neural Network)",

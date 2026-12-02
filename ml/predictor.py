@@ -403,6 +403,10 @@ def predict_from_cif(cif_text: str, ckpt_path: Path | None = None) -> dict[str, 
     )
 
     reduced_formula = structure.composition.reduced_formula
+    try:
+        spacegroup = str(structure.get_space_group_info()[0])
+    except Exception:
+        spacegroup = "P1 (unassigned)"
     analysis = _build_scientific_analysis(
         formula=reduced_formula,
         elements=elements,
@@ -427,7 +431,7 @@ def predict_from_cif(cif_text: str, ckpt_path: Path | None = None) -> dict[str, 
             "lattice_a_angstrom": round(float(structure.lattice.a), 3),
             "lattice_b_angstrom": round(float(structure.lattice.b), 3),
             "lattice_c_angstrom": round(float(structure.lattice.c), 3),
-            "spacegroup": structure.get_space_group_info()[0],
+            "spacegroup": spacegroup,
             "volume_angstrom3": round(float(structure.volume), 3),
         },
         "predicted_tc_kelvin": round(tc_kelvin, 2),

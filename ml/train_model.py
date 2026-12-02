@@ -54,30 +54,26 @@ METRICS_JSON_PATH = MODELS_DIR / "model_metrics.json"
 
 
 def build_clean_dataset(csv_path: Path, uci_path: Path = UCI_CSV) -> pd.DataFrame:
-    """Load SuperCon CSVs, validate formulas via Pymatgen, and deduplicate by reduced formula."""
-    if not csv_path.exists():
-        raise FileNotFoundError(
-            f"Dataset not found at {csv_path}. Run `python ml/download_data.py` first."
-        )
-
-    frames = []
-    raw_df = pd.read_csv(csv_path)
-    frames.append(raw_df[["name", "Tc"]].rename(columns={"name": "formula", "Tc": "tc"}))
-    raw_total = len(raw_df)
-
+    """Load clean SuperCon UCI dataset (with Stanev fallback), validate with Pymatgen, and deduplicate."""
     if uci_path.exists():
-        uci_df = pd.read_csv(uci_path, usecols=["material", "critical_temp"]).rename(
+        raw_df = pd.read_csv(uci_path, usecols=["material", "critical_temp"]).rename(
             columns={"material": "formula", "critical_temp": "tc"}
         )
-        frames.append(uci_df)
-        raw_total += len(uci_df)
+    elif csv_path.exists():
+        raw_df = pd.read_csv(csv_path)[["name", "Tc"]].rename(
+            columns={"name": "formula", "Tc": "tc"}
+        )
+    else:
+        raise FileNotFoundError(
+            f"Dataset not found at {uci_path} or {csv_path}. Run `python ml/download_data.py` first."
+        )
 
-    combined = pd.concat(frames, ignore_index=True)
+    raw_total = len(raw_df)
     records = []
     skipped = 0
 
     for formula_raw, tc_raw in zip(
-        combined["formula"].astype(str), pd.to_numeric(combined["tc"], errors="coerce")
+        raw_df["formula"].astype(str), pd.to_numeric(raw_df["tc"], errors="coerce")
     ):
         formula = formula_raw.strip()
         tc = float(tc_raw)
@@ -237,8 +233,8 @@ def train_and_evaluate() -> None:
         "uncertainty_method": "Split-conformal 80% empirical absolute residual interval on held-out calibration split",
         "trained_at_utc": datetime.now(timezone.utc).isoformat(),
         "dataset_summary": {
-            "source": "Stanev et al. (2018) NIMS SuperCon + UCI Superconductivity Dataset",
-            "raw_records": 37677,
+            "source": "UCI Superconductivity Dataset (Hamidieh 2018 / NIMS SuperCon)",
+            "raw_records": int(len(df)),
             "deduplicated_records": int(len(df)),
             "train_cal_records": int(len(X_train_full)),
             "test_records": int(len(X_test)),
@@ -295,8 +291,8 @@ def train_and_evaluate() -> None:
         "reproduced_deployed_evaluation": {
             "label": "Locally Reproduced Test-Set Evaluation (Measured on Deployed Models)",
             "dataset": {
-                "formula_dataset": "Stanev et al. (2018) NIMS SuperCon + UCI Superconductivity (deduplicated)",
-                "raw_records": 37677,
+                "formula_dataset": "UCI Superconductivity Dataset (unique_m.csv / NIMS SuperCon)",
+                "raw_records": 21263,
                 "unique_reduced_compositions": int(len(df)),
                 "split_protocol": "Deduplicated by reduced_formula (no leakage), 85% train+calibration / 15% held-out test",
                 "train_records": int(len(X_train_full)),
