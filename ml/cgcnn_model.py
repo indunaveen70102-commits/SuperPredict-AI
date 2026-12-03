@@ -11,6 +11,7 @@ trained CGCNN inference without loading PyTorch into memory.
 from __future__ import annotations
 
 import math
+import re
 from typing import Any
 
 import numpy as np
@@ -187,6 +188,85 @@ def structure_to_graph(
     return data
 
 
+def _strip_cif_num(token: str) -> float:
+    cleaned = re.sub(r"\([^)]*\)", "", token.strip())
+    return float(cleaned)
+
+
+def _parse_cif_pure_python(cif_text: str) -> Structure:
+    """Fallback CIF parser using pymatgen.core (used if spglib C-extension is unavailable)."""
+    cell_params: dict[str, float] = {}
+    tag_patterns = {
+        "a": r"_cell_length_a\s+([^\s#]+)",
+        "b": r"_cell_length_b\s+([^\s#]+)",
+        "c": r"_cell_length_c\s+([^\s#]+)",
+        "alpha": r"_cell_angle_alpha\s+([^\s#]+)",
+        "beta": r"_cell_angle_beta\s+([^\s#]+)",
+        "gamma": r"_cell_angle_gamma\s+([^\s#]+)",
+    }
+    for key, pat in tag_patterns.items():
+        m = re.search(pat, cif_text)
+        if not m:
+            raise CIFValidationError(f"Missing required CIF cell parameter for '{key}'.")
+        cell_params[key] = _strip_cif_num(m.group(1))
+
+    lattice = Lattice.from_parameters(
+        cell_params["a"],
+        cell_params["b"],
+        cell_params["c"],
+        cell_params["alpha"],
+        cell_params["beta"],
+        cell_params["gamma"],
+    )
+
+    lines = cif_text.splitlines()
+    headers: list[str] = []
+    species: list[str] = []
+    coords: list[list[float]] = []
+
+    i = 0
+    while i < len(lines):
+        line = lines[i].strip()
+        if line.lower() == "loop_":
+            i += 1
+            loop_headers: list[str] = []
+            while i < len(lines) and lines[i].strip().startswith("_"):
+                loop_headers.append(lines[i].strip().split()[0].lower())
+                i += 1
+            if any(h.startswith("_atom_site_") for h in loop_headers):
+                headers = loop_headers
+                while i < len(lines):
+                    row_line = lines[i].strip()
+                    if (
+                        not row_line
+                        or row_line.startswith("#")
+                        or row_line.startswith("_")
+                        or row_line.lower() == "loop_"
+                        or row_line.lower().startswith("data_")
+                    ):
+                        break
+                    parts = row_line.split()
+                    if len(parts) >= len(headers):
+                        row_map = dict(zip(headers, parts))
+                        sym_raw = row_map.get("_atom_site_type_symbol") or row_map.get("_atom_site_label", "")
+                        sym_clean = re.match(r"^[A-Za-z]{1,2}", sym_raw)
+                        if not sym_clean:
+                            raise CIFValidationError(f"Invalid atom symbol in CIF: '{sym_raw}'.")
+                        fx = _strip_cif_num(row_map["_atom_site_fract_x"])
+                        fy = _strip_cif_num(row_map["_atom_site_fract_y"])
+                        fz = _strip_cif_num(row_map["_atom_site_fract_z"])
+                        species.append(sym_clean.group(0))
+                        coords.append([fx, fy, fz])
+                    i += 1
+                break
+        i += 1
+
+    if not species:
+        raise CIFValidationError("No valid _atom_site_ coordinates found in CIF input.")
+
+    return Structure(lattice=lattice, species=species, coords=coords)
+
+
 def parse_cif_to_structure(cif_text: str) -> Structure:
     """Parse and validate CIF file text into a Pymatgen Structure."""
     if not isinstance(cif_text, str) or not cif_text.strip():
@@ -195,6 +275,8 @@ def parse_cif_to_structure(cif_text: str) -> Structure:
         raise CIFValidationError("CIF file is too large (maximum 1 MB).")
     try:
         structure = Structure.from_str(cif_text, fmt="cif")
+    except ImportError:
+        structure = _parse_cif_pure_python(cif_text)
     except Exception as exc:
         raise CIFValidationError(
             f"Could not parse CIF crystal structure: {exc}"

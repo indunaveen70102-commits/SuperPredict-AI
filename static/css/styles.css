@@ -644,10 +644,39 @@ code {
 }
 
 .formula-input:focus,
-.cif-textarea:focus {
+.cif-textarea:focus,
+.exp-input:focus {
   outline: none;
   border-color: var(--accent);
   box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.18);
+}
+
+.optional-exp-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin-top: 0.85rem;
+  margin-bottom: 0.25rem;
+}
+
+.optional-label {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.exp-input {
+  flex: 1 1 260px;
+  max-width: 440px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.9rem;
+  padding: 0.55rem 0.85rem;
+  border: 1.5px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--bg-navy);
+  background: #f8fafc;
+  transition: border-color var(--transition), box-shadow var(--transition);
 }
 
 .examples-bar {
@@ -895,6 +924,95 @@ code {
   font-weight: 700;
   font-size: 0.98rem;
   color: var(--bg-navy);
+}
+
+/* Experimental Comparison & Error Detection Panel */
+.exp-comparison-panel {
+  border: 1px solid #bae6fd;
+  background: #f8fbff;
+  border-radius: var(--radius-md);
+  padding: 1.15rem 1.25rem;
+  margin-bottom: 1.5rem;
+}
+
+.exp-panel-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.95rem;
+}
+
+.exp-panel-header h4 {
+  margin: 0.2rem 0 0;
+  font-size: 1.05rem;
+}
+
+.error-band-badge {
+  display: inline-block;
+  font-size: 0.78rem;
+  font-weight: 700;
+  padding: 0.28rem 0.72rem;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-dark);
+  border: 1px solid #bae6fd;
+}
+
+.error-band-badge.excellent {
+  background: var(--success-bg);
+  color: var(--success);
+  border-color: #a7f3d0;
+}
+
+.error-band-badge.good {
+  background: #e0f2fe;
+  color: #0369a1;
+  border-color: #7dd3fc;
+}
+
+.error-band-badge.moderate {
+  background: var(--warning-bg);
+  color: var(--warning);
+  border-color: #fde68a;
+}
+
+.error-band-badge.high {
+  background: var(--error-bg);
+  color: #991b1b;
+  border-color: #fecaca;
+}
+
+.exp-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 0.85rem;
+}
+
+.exp-metric-tile {
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.85rem 1rem;
+}
+
+.exp-metric-highlight {
+  border-color: #7dd3fc;
+  background: #f0f9ff;
+}
+
+.exp-metric-val {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 1.35rem;
+  font-weight: 700;
+  color: var(--bg-navy);
+}
+
+.exp-unavailable-note {
+  margin: 0.25rem 0 0;
+  font-size: 0.9rem;
+  color: var(--text-muted);
 }
 
 .results-detail-grid {
@@ -1339,6 +1457,7 @@ code {
   }
 
   .results-kpi-grid,
+  .exp-metrics-grid,
   .conclusion-grid {
     grid-template-columns: repeat(2, 1fr);
   }
@@ -1383,6 +1502,7 @@ code {
   .validation-cols,
   .chem-cards,
   .results-kpi-grid,
+  .exp-metrics-grid,
   .conclusion-grid {
     grid-template-columns: 1fr;
   }

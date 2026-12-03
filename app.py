@@ -90,10 +90,15 @@ def create_app(config: dict[str, Any] | None = None) -> Flask:
             )
 
         formula = payload.get("formula", "")
+        experimental_tc_kelvin = payload.get("experimental_tc_kelvin")
         model_path = Path(app.config["XGB_MODEL_PATH"])
 
         try:
-            result = predict_from_formula(formula, model_path=model_path)
+            result = predict_from_formula(
+                formula,
+                model_path=model_path,
+                experimental_tc_kelvin=experimental_tc_kelvin,
+            )
             return jsonify(result), 200
         except FormulaValidationError as exc:
             return (
@@ -134,8 +139,10 @@ def create_app(config: dict[str, Any] | None = None) -> Flask:
     @app.route("/predict-cif", methods=["POST"])
     def predict_cif() -> tuple[Response, int]:
         cif_text = ""
+        experimental_tc_kelvin = None
         if "file" in request.files:
             uploaded = request.files["file"]
+            experimental_tc_kelvin = request.form.get("experimental_tc_kelvin")
             try:
                 cif_text = uploaded.read().decode("utf-8", errors="replace")
             except Exception:
@@ -151,6 +158,7 @@ def create_app(config: dict[str, Any] | None = None) -> Flask:
         else:
             payload = request.get_json(silent=True)
             if isinstance(payload, dict):
+                experimental_tc_kelvin = payload.get("experimental_tc_kelvin")
                 sample_name = payload.get("sample_name")
                 if sample_name:
                     safe_name = Path(str(sample_name)).name
@@ -173,9 +181,13 @@ def create_app(config: dict[str, Any] | None = None) -> Flask:
 
         ckpt_path = Path(app.config["CGCNN_CKPT_PATH"])
         try:
-            result = predict_from_cif(cif_text, ckpt_path=ckpt_path)
+            result = predict_from_cif(
+                cif_text,
+                ckpt_path=ckpt_path,
+                experimental_tc_kelvin=experimental_tc_kelvin,
+            )
             return jsonify(result), 200
-        except CIFValidationError as exc:
+        except (CIFValidationError, FormulaValidationError) as exc:
             return (
                 jsonify(
                     {

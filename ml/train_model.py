@@ -18,7 +18,9 @@ Methodology:
 
 from __future__ import annotations
 
+import gzip
 import json
+import statistics
 import sys
 import time
 from datetime import datetime, timezone
@@ -51,6 +53,63 @@ UCI_CSV = ROOT_DIR / "data" / "supercon_uci_unique_m.csv"
 MODELS_DIR = ROOT_DIR / "models"
 XGB_ARTIFACT_PATH = MODELS_DIR / "xgb_supercon_pipeline.joblib"
 METRICS_JSON_PATH = MODELS_DIR / "model_metrics.json"
+EXP_LOOKUP_PATH = MODELS_DIR / "experimental_tc_lookup.json.gz"
+
+
+def build_experimental_lookup_table(
+    uci_path: Path = UCI_CSV,
+    supercon_path: Path = DATA_CSV,
+    dest_path: Path = EXP_LOOKUP_PATH,
+) -> Path:
+    """Build a compact gzipped JSON lookup table of genuine experimental Tc values."""
+    lookup: dict[str, dict[str, object]] = {}
+
+    def _collect(frame: pd.DataFrame, src_label: str) -> None:
+        grouped: dict[str, list[float]] = {}
+        for formula_raw, tc_raw in zip(
+            frame["formula"].astype(str), pd.to_numeric(frame["tc"], errors="coerce")
+        ):
+            tc = float(tc_raw)
+            if not np.isfinite(tc) or tc < 0:
+                continue
+            try:
+                rf = parse_and_validate_formula(formula_raw.strip())["reduced_formula"]
+            except FormulaValidationError:
+                continue
+            if rf in lookup:
+                continue
+            grouped.setdefault(rf, []).append(tc)
+
+        for rf, vals in grouped.items():
+            lookup[rf] = {
+                "tc_k": round(float(statistics.median(vals)), 2),
+                "min_k": round(float(min(vals)), 2),
+                "max_k": round(float(max(vals)), 2),
+                "n": int(len(vals)),
+                "src": src_label,
+            }
+
+    if uci_path.exists():
+        uci_df = pd.read_csv(uci_path, usecols=["material", "critical_temp"]).rename(
+            columns={"material": "formula", "critical_temp": "tc"}
+        )
+        _collect(uci_df, "uci")
+
+    if supercon_path.exists():
+        sc_df = pd.read_csv(supercon_path)[["name", "Tc"]].rename(
+            columns={"name": "formula", "Tc": "tc"}
+        )
+        _collect(sc_df, "supercon")
+
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    dest_path.write_bytes(
+        gzip.compress(json.dumps(lookup, separators=(",", ":")).encode("utf-8"))
+    )
+    print(
+        f"Saved experimental lookup ({len(lookup):,} compounds) to {dest_path} ({dest_path.stat().st_size:,} bytes)",
+        flush=True,
+    )
+    return dest_path
 
 
 def build_clean_dataset(csv_path: Path, uci_path: Path = UCI_CSV) -> pd.DataFrame:
@@ -325,6 +384,7 @@ def train_and_evaluate() -> None:
     }
     METRICS_JSON_PATH.write_text(json.dumps(metrics_payload, indent=2), encoding="utf-8")
     print(f"Updated metrics file at {METRICS_JSON_PATH}", flush=True)
+    build_experimental_lookup_table()
 
 
 if __name__ == "__main__":

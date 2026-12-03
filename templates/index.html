@@ -366,6 +366,21 @@
               </button>
               <button type="button" class="btn btn-secondary" id="clearBtn">Clear Input</button>
             </div>
+            <div class="optional-exp-row">
+              <label for="experimentalTcInput" class="optional-label">
+                Optional: Known Experimental T<sub>c</sub> (K) for Error Check
+              </label>
+              <input
+                type="number"
+                id="experimentalTcInput"
+                name="experimental_tc_kelvin"
+                class="exp-input"
+                step="any"
+                min="0"
+                max="1000"
+                placeholder="Auto-lookup from SuperCon database (or enter known K, e.g. 39.0)"
+              />
+            </div>
           </form>
 
           <div class="examples-bar">
@@ -417,6 +432,22 @@
               spellcheck="false"
             ></textarea>
 
+            <div class="optional-exp-row">
+              <label for="cifExperimentalTcInput" class="optional-label">
+                Optional: Known Experimental T<sub>c</sub> (K) for Error Check
+              </label>
+              <input
+                type="number"
+                id="cifExperimentalTcInput"
+                name="experimental_tc_kelvin"
+                class="exp-input"
+                step="any"
+                min="0"
+                max="1000"
+                placeholder="Auto-lookup from SuperCon database (or enter known K)"
+              />
+            </div>
+
             <div class="cif-actions">
               <button type="submit" class="btn btn-primary" id="predictCifBtn">
                 <span class="btn-label">Predict Tc (CGCNN)</span>
@@ -467,6 +498,42 @@
               <div class="kpi-uncertainty" id="resUncertaintyVal">--</div>
               <div class="kpi-sub" id="resUncertaintyNote">--</div>
             </div>
+          </div>
+
+          <!-- Experimental Comparison & Error Detection Panel -->
+          <div class="exp-comparison-panel" id="expComparisonPanel">
+            <div class="exp-panel-header">
+              <div>
+                <span class="section-kicker">MODEL VALIDATION · EXPERIMENTAL COMPARISON</span>
+                <h4>Error Detection vs. Experimental T<sub>c</sub></h4>
+              </div>
+              <span class="error-band-badge" id="resErrorBand">--</span>
+            </div>
+
+            <div class="exp-metrics-grid" id="expMetricsGrid">
+              <div class="exp-metric-tile">
+                <span class="kpi-label">Experimental T<sub>c</sub></span>
+                <div class="exp-metric-val" id="resExpTc">-- K</div>
+                <div class="kpi-sub" id="resExpTcSub">--</div>
+              </div>
+              <div class="exp-metric-tile">
+                <span class="kpi-label">Absolute Error</span>
+                <div class="exp-metric-val" id="resAbsError">-- K</div>
+                <div class="kpi-sub" id="resSignedError">--</div>
+              </div>
+              <div class="exp-metric-tile exp-metric-highlight">
+                <span class="kpi-label">Error Percentage</span>
+                <div class="exp-metric-val" id="resErrorPct">--%</div>
+                <div class="kpi-sub" id="resErrorNote">|Predicted − Experimental| / Experimental × 100%</div>
+              </div>
+              <div class="exp-metric-tile">
+                <span class="kpi-label">Agreement (Accuracy)</span>
+                <div class="exp-metric-val" id="resAccuracyPct">--%</div>
+                <div class="kpi-sub" id="resExpRange">--</div>
+              </div>
+            </div>
+
+            <p class="exp-unavailable-note hidden" id="expUnavailableNote"></p>
           </div>
 
           <!-- Identified Elements & Crystal Info -->

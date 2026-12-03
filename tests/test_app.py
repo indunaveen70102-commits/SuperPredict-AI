@@ -232,3 +232,54 @@ def test_cgcnn_numpy_matches_pytorch_checkpoint():
         torch_tc = float(model(g)[0].item())
     numpy_tc = predict_cgcnn_numpy(weights, structure_to_numpy_graph(s), num_conv=arch["num_conv"])
     assert abs(torch_tc - numpy_tc) < 1e-4
+
+
+def test_experimental_lookup_and_error_percentage(client):
+    resp = client.post("/predict", json={"formula": "MgB2"})
+    assert resp.status_code == 200
+    data = resp.get_json()
+    comp = data["experimental_comparison"]
+    assert comp["available"] is True
+    assert comp["match_type"] == "database_lookup"
+    assert comp["experimental_tc_kelvin"] > 0
+    expected_abs = round(abs(data["predicted_tc_kelvin"] - comp["experimental_tc_kelvin"]), 2)
+    expected_pct = round((expected_abs / comp["experimental_tc_kelvin"]) * 100.0, 2)
+    assert comp["abs_error_kelvin"] == expected_abs
+    assert comp["error_percentage"] == expected_pct
+    assert comp["database_record"]["record_count"] >= 1
+
+
+def test_user_supplied_experimental_tc_and_edge_cases(client):
+    # Custom experimental Tc override for formula mode
+    resp = client.post("/predict", json={"formula": "MgB2", "experimental_tc_kelvin": 39.0})
+    assert resp.status_code == 200
+    comp = resp.get_json()["experimental_comparison"]
+    assert comp["available"] is True
+    assert comp["match_type"] == "user_input"
+    assert comp["experimental_tc_kelvin"] == 39.0
+    assert comp["error_percentage"] is not None
+
+    # Custom experimental Tc override for CGCNN CIF mode
+    cif_text = (SAMPLE_CIF_DIR / "MgB2.cif").read_text(encoding="utf-8")
+    cif_resp = client.post(
+        "/predict-cif",
+        json={"cif_content": cif_text, "experimental_tc_kelvin": 39.0},
+    )
+    assert cif_resp.status_code == 200
+    assert cif_resp.get_json()["experimental_comparison"]["experimental_tc_kelvin"] == 39.0
+
+    # Zero experimental Tc avoids division by zero
+    zero_resp = client.post("/predict", json={"formula": "Cu", "experimental_tc_kelvin": 0.0})
+    assert zero_resp.status_code == 200
+    zero_comp = zero_resp.get_json()["experimental_comparison"]
+    assert zero_comp["available"] is True
+    assert zero_comp["error_percentage"] is None
+
+    # Unrecorded formula returns honest unavailable comparison
+    unk_resp = client.post("/predict", json={"formula": "Mg2Al3B4"})
+    assert unk_resp.status_code == 200
+    assert unk_resp.get_json()["experimental_comparison"]["available"] is False
+
+    # Invalid negative experimental Tc rejected with 400
+    bad_resp = client.post("/predict", json={"formula": "MgB2", "experimental_tc_kelvin": -5})
+    assert bad_resp.status_code == 400

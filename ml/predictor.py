@@ -7,7 +7,9 @@ when a trained model artifact is missing or corrupted.
 
 from __future__ import annotations
 
+import gzip
 import json
+import math
 import threading
 from pathlib import Path
 from typing import Any
@@ -44,6 +46,7 @@ XGB_ARTIFACT_PATH = MODELS_DIR / "xgb_supercon_pipeline.joblib"
 CGCNN_CKPT_PATH = MODELS_DIR / "cgcnn_supercon.pt"
 CGCNN_NPZ_PATH = MODELS_DIR / "cgcnn_supercon_weights.npz"
 METRICS_JSON_PATH = MODELS_DIR / "model_metrics.json"
+EXP_LOOKUP_PATH = MODELS_DIR / "experimental_tc_lookup.json.gz"
 SAMPLE_CIF_DIR = ROOT_DIR / "data" / "sample_cifs"
 
 LN2_BOILING_POINT_K = 77.0
@@ -57,6 +60,31 @@ class ModelUnavailableError(RuntimeError):
 _lock = threading.Lock()
 _xgb_artifact: dict[str, Any] | None = None
 _cgcnn_bundle: dict[str, Any] | None = None
+_exp_lookup: dict[str, dict[str, Any]] | None = None
+
+
+def get_experimental_lookup(lookup_path: Path | None = None) -> dict[str, dict[str, Any]]:
+    """Load and cache the gzipped experimental Tc lookup table (by reduced formula)."""
+    global _exp_lookup
+    target = lookup_path or EXP_LOOKUP_PATH
+    if lookup_path is None and _exp_lookup is not None:
+        return _exp_lookup
+
+    with _lock:
+        if lookup_path is None and _exp_lookup is not None:
+            return _exp_lookup
+        if not target.exists():
+            return {}
+        try:
+            raw = gzip.decompress(target.read_bytes()).decode("utf-8")
+            loaded = json.loads(raw)
+            if not isinstance(loaded, dict):
+                loaded = {}
+        except Exception:
+            loaded = {}
+        if lookup_path is None:
+            _exp_lookup = loaded
+        return loaded
 
 
 def get_xgb_artifact(model_path: Path | None = None) -> dict[str, Any]:
@@ -163,10 +191,113 @@ def get_cgcnn_bundle(ckpt_path: Path | None = None) -> dict[str, Any]:
 
 def reset_model_cache() -> None:
     """Clear cached model artifacts (useful in automated tests)."""
-    global _xgb_artifact, _cgcnn_bundle
+    global _xgb_artifact, _cgcnn_bundle, _exp_lookup
     with _lock:
         _xgb_artifact = None
         _cgcnn_bundle = None
+        _exp_lookup = None
+
+
+def parse_optional_experimental_tc(raw_value: Any) -> float | None:
+    """Validate an optional user-supplied experimental Tc (Kelvin)."""
+    if raw_value is None:
+        return None
+    if isinstance(raw_value, str) and not raw_value.strip():
+        return None
+    if isinstance(raw_value, bool):
+        raise FormulaValidationError("Experimental Tc must be a numeric value in Kelvin.")
+    try:
+        val = float(raw_value)
+    except (TypeError, ValueError) as exc:
+        raise FormulaValidationError("Experimental Tc must be a valid number in Kelvin (e.g., 39.0).") from exc
+    if not math.isfinite(val) or val < 0.0 or val > 1000.0:
+        raise FormulaValidationError("Experimental Tc must be between 0 K and 1000 K.")
+    return round(val, 2)
+
+
+def build_experimental_comparison(
+    reduced_formula: str,
+    predicted_tc_k: float,
+    user_experimental_tc_k: float | None = None,
+) -> dict[str, Any]:
+    """Compare predicted Tc against a user-provided or SuperCon experimental Tc."""
+    lookup = get_experimental_lookup()
+    db_entry = lookup.get(reduced_formula)
+
+    if user_experimental_tc_k is not None:
+        exp_k = round(float(user_experimental_tc_k), 2)
+        match_type = "user_input"
+        source = "User-Provided Experimental Value"
+    elif db_entry is not None and "tc_k" in db_entry:
+        exp_k = round(float(db_entry["tc_k"]), 2)
+        match_type = "database_lookup"
+        src_tag = db_entry.get("src", "uci")
+        source = (
+            "NIMS SuperCon / UCI Experimental Database"
+            if src_tag == "uci"
+            else "NIMS SuperCon (Stanev et al.) Experimental Database"
+        )
+    else:
+        return {
+            "available": False,
+            "reason": (
+                "No recorded experimental Tc was found in the SuperCon database for this composition. "
+                "Enter a known experimental Tc (K) above to calculate absolute error and error percentage."
+            ),
+        }
+
+    exp_c = round(exp_k - KELVIN_TO_CELSIUS_OFFSET, 2)
+    signed_error_k = round(predicted_tc_k - exp_k, 2)
+    abs_error_k = round(abs(predicted_tc_k - exp_k), 2)
+
+    if exp_k > 0.0:
+        error_pct = round((abs_error_k / exp_k) * 100.0, 2)
+        accuracy_pct = round(max(0.0, 100.0 - error_pct), 2)
+        if error_pct <= 5.0:
+            band = "Excellent Agreement (<= 5% error)"
+            band_level = "excellent"
+        elif error_pct <= 15.0:
+            band = "Good Agreement (<= 15% error)"
+            band_level = "good"
+        elif error_pct <= 30.0:
+            band = "Moderate Deviation (15–30% error)"
+            band_level = "moderate"
+        else:
+            band = "High Deviation (> 30% error)"
+            band_level = "high"
+        percentage_note = "Percentage Error = |Predicted Tc - Experimental Tc| / Experimental Tc × 100%"
+    else:
+        error_pct = None
+        accuracy_pct = None
+        band = "Low Absolute Error (<= 5 K)" if abs_error_k <= 5.0 else "Non-Superconductor Deviation"
+        band_level = "good" if abs_error_k <= 5.0 else "high"
+        percentage_note = (
+            "Percentage error is undefined when experimental Tc is 0 K (division by zero); "
+            "refer to absolute error in Kelvin."
+        )
+
+    result: dict[str, Any] = {
+        "available": True,
+        "match_type": match_type,
+        "source": source,
+        "experimental_tc_kelvin": exp_k,
+        "experimental_tc_celsius": exp_c,
+        "signed_error_kelvin": signed_error_k,
+        "abs_error_kelvin": abs_error_k,
+        "error_percentage": error_pct,
+        "accuracy_percentage": accuracy_pct,
+        "error_band": band,
+        "error_band_level": band_level,
+        "percentage_note": percentage_note,
+    }
+    if db_entry is not None:
+        result["database_record"] = {
+            "median_tc_kelvin": round(float(db_entry["tc_k"]), 2),
+            "min_tc_kelvin": round(float(db_entry["min_k"]), 2),
+            "max_tc_kelvin": round(float(db_entry["max_k"]), 2),
+            "record_count": int(db_entry["n"]),
+        }
+    return result
 
 
 def _build_scientific_analysis(
@@ -296,8 +427,26 @@ def _build_scientific_analysis(
     }
 
 
-def predict_from_formula(formula: str, model_path: Path | None = None) -> dict[str, Any]:
+def predict_formula(
+    formula: str,
+    model_path: Path | None = None,
+    experimental_tc_kelvin: Any = None,
+) -> dict[str, Any]:
     """Validate chemical formula, extract Magpie features, and predict Tc using XGBoost."""
+    return predict_from_formula(
+        formula=formula,
+        model_path=model_path,
+        experimental_tc_kelvin=experimental_tc_kelvin,
+    )
+
+
+def predict_from_formula(
+    formula: str,
+    model_path: Path | None = None,
+    experimental_tc_kelvin: Any = None,
+) -> dict[str, Any]:
+    """Validate chemical formula, extract Magpie features, and predict Tc using XGBoost."""
+    user_exp_k = parse_optional_experimental_tc(experimental_tc_kelvin)
     parsed = parse_and_validate_formula(formula)
     artifact = get_xgb_artifact(model_path=model_path)
 
@@ -336,6 +485,13 @@ def predict_from_formula(formula: str, model_path: Path | None = None) -> dict[s
         input_mode="formula",
     )
 
+    pred_k = round(tc_kelvin, 2)
+    exp_comparison = build_experimental_comparison(
+        reduced_formula=parsed["reduced_formula"],
+        predicted_tc_k=pred_k,
+        user_experimental_tc_k=user_exp_k,
+    )
+
     return {
         "prediction_status": "success",
         "is_experimental_confirmation": False,
@@ -344,20 +500,26 @@ def predict_from_formula(formula: str, model_path: Path | None = None) -> dict[s
         "reduced_formula": parsed["reduced_formula"],
         "identified_elements": parsed["elements"],
         "num_elements": parsed["num_elements"],
-        "predicted_tc_kelvin": round(tc_kelvin, 2),
+        "predicted_tc_kelvin": pred_k,
         "predicted_tc_celsius": round(tc_celsius, 2),
         "liquid_nitrogen_ref_kelvin": LN2_BOILING_POINT_K,
         "liquid_nitrogen_ref_celsius": round(LN2_BOILING_POINT_K - KELVIN_TO_CELSIUS_OFFSET, 2),
         "model_used": model_name,
         "uncertainty": uncertainty_info,
+        "experimental_comparison": exp_comparison,
         "descriptor_summary": descriptor_summary,
         "scientific_interpretation": analysis["short_interpretation"],
         "scientific_analysis": analysis,
     }
 
 
-def predict_from_cif(cif_text: str, ckpt_path: Path | None = None) -> dict[str, Any]:
+def predict_from_cif(
+    cif_text: str,
+    ckpt_path: Path | None = None,
+    experimental_tc_kelvin: Any = None,
+) -> dict[str, Any]:
     """Parse CIF crystal structure, construct crystal graph, and predict Tc using CGCNN."""
+    user_exp_k = parse_optional_experimental_tc(experimental_tc_kelvin)
     structure = parse_cif_to_structure(cif_text)
     bundle = get_cgcnn_bundle(ckpt_path=ckpt_path)
 
@@ -417,6 +579,13 @@ def predict_from_cif(cif_text: str, ckpt_path: Path | None = None) -> dict[str, 
         input_mode="cif",
     )
 
+    pred_k = round(tc_kelvin, 2)
+    exp_comparison = build_experimental_comparison(
+        reduced_formula=reduced_formula,
+        predicted_tc_k=pred_k,
+        user_experimental_tc_k=user_exp_k,
+    )
+
     return {
         "prediction_status": "success",
         "is_experimental_confirmation": False,
@@ -434,7 +603,7 @@ def predict_from_cif(cif_text: str, ckpt_path: Path | None = None) -> dict[str, 
             "spacegroup": spacegroup,
             "volume_angstrom3": round(float(structure.volume), 3),
         },
-        "predicted_tc_kelvin": round(tc_kelvin, 2),
+        "predicted_tc_kelvin": pred_k,
         "predicted_tc_celsius": round(tc_celsius, 2),
         "liquid_nitrogen_ref_kelvin": LN2_BOILING_POINT_K,
         "liquid_nitrogen_ref_celsius": round(LN2_BOILING_POINT_K - KELVIN_TO_CELSIUS_OFFSET, 2),
@@ -443,6 +612,7 @@ def predict_from_cif(cif_text: str, ckpt_path: Path | None = None) -> dict[str, 
             "supported": False,
             "reason": "Point-estimate neural crystal graph model; calibrated uncertainty interval is not generated for single-pass CGCNN inference.",
         },
+        "experimental_comparison": exp_comparison,
         "scientific_interpretation": analysis["short_interpretation"],
         "scientific_analysis": analysis,
     }

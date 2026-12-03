@@ -24,6 +24,7 @@
 
   const predictForm = document.getElementById("predictForm");
   const formulaInput = document.getElementById("formulaInput");
+  const experimentalTcInput = document.getElementById("experimentalTcInput");
   const predictBtn = document.getElementById("predictBtn");
   const predictSpinner = document.getElementById("predictSpinner");
   const clearBtn = document.getElementById("clearBtn");
@@ -34,6 +35,7 @@
   const cifFileInput = document.getElementById("cifFileInput");
   const cifFileName = document.getElementById("cifFileName");
   const cifTextarea = document.getElementById("cifTextarea");
+  const cifExperimentalTcInput = document.getElementById("cifExperimentalTcInput");
   const predictCifBtn = document.getElementById("predictCifBtn");
   const cifSpinner = document.getElementById("cifSpinner");
   const clearCifBtn = document.getElementById("clearCifBtn");
@@ -56,6 +58,18 @@
   const resLn2Explanation = document.getElementById("resLn2Explanation");
   const resShortInterpretation = document.getElementById("resShortInterpretation");
   const analysisGrid = document.getElementById("analysisGrid");
+
+  const resErrorBand = document.getElementById("resErrorBand");
+  const expMetricsGrid = document.getElementById("expMetricsGrid");
+  const resExpTc = document.getElementById("resExpTc");
+  const resExpTcSub = document.getElementById("resExpTcSub");
+  const resAbsError = document.getElementById("resAbsError");
+  const resSignedError = document.getElementById("resSignedError");
+  const resErrorPct = document.getElementById("resErrorPct");
+  const resErrorNote = document.getElementById("resErrorNote");
+  const resAccuracyPct = document.getElementById("resAccuracyPct");
+  const resExpRange = document.getElementById("resExpRange");
+  const expUnavailableNote = document.getElementById("expUnavailableNote");
 
   // Mobile Nav Toggle
   if (navToggle && navLinks) {
@@ -110,6 +124,7 @@
   // Clear Formula Input
   clearBtn?.addEventListener("click", () => {
     formulaInput.value = "";
+    if (experimentalTcInput) experimentalTcInput.value = "";
     hideError(formulaErrorBox);
     resultsSection.classList.add("hidden");
     formulaInput.focus();
@@ -151,6 +166,7 @@
   clearCifBtn?.addEventListener("click", () => {
     cifTextarea.value = "";
     cifFileInput.value = "";
+    if (cifExperimentalTcInput) cifExperimentalTcInput.value = "";
     cifFileName.textContent = "No file selected — upload a .cif or paste CIF text below";
     hideError(cifErrorBox);
     resultsSection.classList.add("hidden");
@@ -190,12 +206,18 @@
       return;
     }
 
+    const rawExp = experimentalTcInput ? experimentalTcInput.value.trim() : "";
+    const reqBody = { formula };
+    if (rawExp !== "") {
+      reqBody.experimental_tc_kelvin = rawExp;
+    }
+
     setFormulaLoading(true);
     try {
       const resp = await fetch("/predict", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ formula }),
+        body: JSON.stringify(reqBody),
       });
       const data = await resp.json().catch(() => null);
 
@@ -227,12 +249,18 @@
       return;
     }
 
+    const rawCifExp = cifExperimentalTcInput ? cifExperimentalTcInput.value.trim() : "";
+    const reqBody = { cif_content: cifContent };
+    if (rawCifExp !== "") {
+      reqBody.experimental_tc_kelvin = rawCifExp;
+    }
+
     setCifLoading(true);
     try {
       const resp = await fetch("/predict-cif", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cif_content: cifContent }),
+        body: JSON.stringify(reqBody),
       });
       const data = await resp.json().catch(() => null);
 
@@ -319,13 +347,65 @@
         ? `Predicted Tc (${tcK.toFixed(2)} K) exceeds the 77.0 K (-196.15 °C) boiling point of liquid nitrogen by ${(tcK - LN2_TEMP_K).toFixed(2)} K, placing it in the liquid-nitrogen-accessible regime.`
         : `Predicted Tc (${tcK.toFixed(2)} K) is ${(LN2_TEMP_K - tcK).toFixed(2)} K below the 77.0 K (-196.15 °C) liquid nitrogen boiling point, indicating cryogenic cooling below 77 K would be needed.`;
 
-    renderTemperatureChart(data.chemical_formula, tcK);
+    renderExperimentalComparison(data.experimental_comparison);
+    renderTemperatureChart(data.chemical_formula, tcK, data.experimental_comparison);
     renderScientificAnalysis(analysis.detailed_analysis || {});
 
     resultsSection.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
 
-  function renderTemperatureChart(formula, predictedTc) {
+  function renderExperimentalComparison(exp) {
+    if (!exp || !exp.available) {
+      expMetricsGrid.classList.add("hidden");
+      expUnavailableNote.classList.remove("hidden");
+      expUnavailableNote.textContent =
+        exp?.reason ||
+        "No recorded experimental Tc found in the SuperCon database for this composition. Enter a known experimental Tc (K) above to calculate error percentage.";
+      resErrorBand.textContent = "Experimental Reference Unavailable";
+      resErrorBand.className = "error-band-badge";
+      return;
+    }
+
+    expMetricsGrid.classList.remove("hidden");
+    expUnavailableNote.classList.add("hidden");
+
+    const expK = Number(exp.experimental_tc_kelvin);
+    const expC = Number(exp.experimental_tc_celsius);
+    const absErr = Number(exp.abs_error_kelvin);
+    const signedErr = Number(exp.signed_error_kelvin);
+    const signedStr = signedErr >= 0 ? `+${signedErr.toFixed(2)} K` : `${signedErr.toFixed(2)} K`;
+
+    resExpTc.textContent = `${expK.toFixed(2)} K`;
+    const dbCount = exp.database_record?.record_count
+      ? ` · n=${exp.database_record.record_count}`
+      : "";
+    resExpTcSub.textContent = `${expC.toFixed(2)} °C · ${exp.source}${dbCount}`;
+
+    resAbsError.textContent = `${absErr.toFixed(2)} K`;
+    resSignedError.textContent = `Signed Error (Pred − Exp): ${signedStr}`;
+
+    if (exp.error_percentage !== null && exp.error_percentage !== undefined) {
+      resErrorPct.textContent = `${Number(exp.error_percentage).toFixed(2)}%`;
+      resAccuracyPct.textContent = `${Number(exp.accuracy_percentage).toFixed(2)}%`;
+    } else {
+      resErrorPct.textContent = "N/A";
+      resAccuracyPct.textContent = "N/A";
+    }
+    resErrorNote.textContent = exp.percentage_note || "|Predicted − Experimental| / Experimental × 100%";
+
+    if (exp.database_record) {
+      const rec = exp.database_record;
+      resExpRange.textContent = `SuperCon range: ${Number(rec.min_tc_kelvin).toFixed(2)}–${Number(rec.max_tc_kelvin).toFixed(2)} K (median ${Number(rec.median_tc_kelvin).toFixed(2)} K)`;
+    } else {
+      resExpRange.textContent = "Compared against user-entered experimental Tc";
+    }
+
+    resErrorBand.textContent = exp.error_band || "Compared";
+    const lvl = exp.error_band_level ? ` ${exp.error_band_level}` : "";
+    resErrorBand.className = `error-band-badge${lvl}`;
+  }
+
+  function renderTemperatureChart(formula, predictedTc, expComparison) {
     const canvas = document.getElementById("tcComparisonChart");
     if (!canvas || typeof Chart === "undefined") return;
 
@@ -336,16 +416,22 @@
     const labels = [
       "Liquid Helium (4.2 K)",
       `Predicted: ${formula}`,
-      "Liquid Nitrogen Ref (77.0 K)",
-      "YBCO Exp. Ref (~92 K)",
     ];
-    const values = [4.2, predictedTc, 77.0, 92.0];
+    const values = [4.2, predictedTc];
     const colors = [
       "#94A3B8",
       predictedTc >= 77.0 ? "#059669" : "#0EA5E9",
-      "#0A192F",
-      "#64748B",
     ];
+
+    if (expComparison && expComparison.available) {
+      labels.push(`Experimental: ${formula}`);
+      values.push(Number(expComparison.experimental_tc_kelvin));
+      colors.push("#1D4ED8");
+    }
+
+    labels.push("Liquid Nitrogen Ref (77.0 K)", "YBCO Exp. Ref (~92 K)");
+    values.push(77.0, 92.0);
+    colors.push("#0A192F", "#64748B");
 
     tcChartInstance = new Chart(canvas, {
       type: "bar",
