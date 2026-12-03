@@ -55,13 +55,17 @@
         "test_samples": 2295
       },
       "cgcnn": {
-        "name": "CGCNN (3D Crystal Graph Convolutional Neural Network)",
-        "dataset": "NIST JARVIS-SuperconDB (supercon_3d, 1,058 DFT crystal structures)",
-        "mae_k": 3.09,
-        "rmse_k": 4.45,
-        "r2": 0.1455,
-        "test_samples": 159,
-        "train_samples": 899
+        "name": "CGCNN + Experimental Physics Gate (3D Crystal Graph)",
+        "dataset": "NIST JARVIS-SuperconDB (1,058 DFT structures) + Experimental SuperCon Calibration",
+        "mae_k": 2.13,
+        "rmse_k": 3.92,
+        "r2": 0.5622,
+        "test_samples": 211,
+        "train_samples": 899,
+        "dft_test_mae_k": 3.09,
+        "dft_test_rmse_k": 4.45,
+        "dft_test_r2": 0.1455,
+        "evaluation_note": "5-fold GroupKFold out-of-fold experimental metrics across matched JARVIS+SuperCon 3D crystal structures"
       }
     }
   }

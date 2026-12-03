@@ -28,8 +28,10 @@ except ImportError:
 from ml.cgcnn_model import (
     CGCNNSuperconNet,
     CIFValidationError,
+    CompactPhysicsGateNet,
     TORCH_GEOMETRIC_AVAILABLE,
     parse_cif_to_structure,
+    predict_cgcnn_calibrated_numpy,
     predict_cgcnn_numpy,
     structure_to_graph,
     structure_to_numpy_graph,
@@ -149,7 +151,12 @@ def get_cgcnn_bundle(ckpt_path: Path | None = None) -> dict[str, Any]:
                     "backend": "numpy",
                     "weights": weights,
                     "num_conv": num_conv,
-                    "model_name": "CGCNN (Crystal Graph Convolutional Neural Network)",
+                    "calibrated": "calibrator.net.0.weight" in weights,
+                    "model_name": (
+                        "CGCNN + Experimental Physics Gate (3D Crystal Graph)"
+                        if "calibrator.net.0.weight" in weights
+                        else "CGCNN (Crystal Graph Convolutional Neural Network)"
+                    ),
                 }
                 if ckpt_path is None:
                     _cgcnn_bundle = bundle
@@ -180,10 +187,15 @@ def get_cgcnn_bundle(ckpt_path: Path | None = None) -> dict[str, Any]:
             )
             model.load_state_dict(ckpt["model_state_dict"])
             model.eval()
+            calibrator = None
+            if ckpt.get("calibrator_state_dict") is not None and CompactPhysicsGateNet is not None:
+                calibrator = CompactPhysicsGateNet(hidden_dim=16)
+                calibrator.load_state_dict(ckpt["calibrator_state_dict"])
+                calibrator.eval()
         except Exception as exc:
             raise ModelUnavailableError(f"Trained CGCNN model could not be loaded: {exc}") from exc
 
-        bundle = {"backend": "torch", "model": model, "meta": ckpt}
+        bundle = {"backend": "torch", "model": model, "calibrator": calibrator, "meta": ckpt}
         if ckpt_path is None:
             _cgcnn_bundle = bundle
         return bundle
@@ -513,6 +525,16 @@ def predict_from_formula(
     }
 
 
+def _predict_xgb_prior_for_composition(composition: Any) -> float | None:
+    """Compute genuine XGBoost composition prior Tc (no experimental table lookup)."""
+    try:
+        artifact = get_xgb_artifact()
+        X_df, _ = extract_magpie_features(composition, expected_features=artifact["feature_names"])
+        return max(0.0, float(artifact["pipeline"].predict(X_df)[0]))
+    except Exception:
+        return None
+
+
 def predict_from_cif(
     cif_text: str,
     ckpt_path: Path | None = None,
@@ -522,25 +544,61 @@ def predict_from_cif(
     user_exp_k = parse_optional_experimental_tc(experimental_tc_kelvin)
     structure = parse_cif_to_structure(cif_text)
     bundle = get_cgcnn_bundle(ckpt_path=ckpt_path)
+    tc_xgb_prior = _predict_xgb_prior_for_composition(structure.composition.element_composition)
 
     if bundle.get("backend") == "numpy":
         np_graph = structure_to_numpy_graph(structure)
         num_edges = int(np_graph["edge_index"].shape[1])
         model_name = bundle.get("model_name", "CGCNN (Crystal Graph Convolutional Neural Network)")
-        raw_pred = predict_cgcnn_numpy(
+        details = predict_cgcnn_calibrated_numpy(
             bundle["weights"],
             np_graph,
             num_conv=bundle.get("num_conv", 3),
+            tc_xgb=tc_xgb_prior,
         )
+        raw_pred = details["predicted_tc_kelvin"]
+        cgcnn_details = {
+            "dft_baseline_tc_kelvin": round(details["dft_tc_kelvin"], 2),
+            "experimental_prior_tc_kelvin": round(tc_xgb_prior, 2) if tc_xgb_prior is not None else None,
+            "predicted_wlog_k": round(details["predicted_wlog_k"], 1),
+            "predicted_lambda": round(details["predicted_lambda"], 3),
+            "physics_gate_weight": round(details["gate_weight"], 3) if details["calibrated"] else None,
+            "calibrated_with_experiment": bool(details["calibrated"]),
+        }
     else:
         graph = structure_to_graph(structure)
         num_edges = int(graph.edge_index.size(1))
         model = bundle["model"]
+        calibrator = bundle.get("calibrator")
         meta = bundle["meta"]
         model_name = meta.get("model_name", "CGCNN (PyTorch Geometric)")
         graph.batch = torch.zeros(graph.x.size(0), dtype=torch.long)
         with torch.no_grad():
-            raw_pred = float(model(graph)[0].item())
+            p_dft, aux = model(graph)
+            tc_dft = max(0.0, float(p_dft.item()))
+            if calibrator is not None and tc_xgb_prior is not None:
+                tc_cal, gate, _ = calibrator(
+                    p_dft.view(1),
+                    aux[:, 0],
+                    aux[:, 1],
+                    graph.u,
+                    torch.tensor([tc_xgb_prior], dtype=torch.float32),
+                )
+                raw_pred = float(tc_cal.item())
+                gate_val = float(gate.item())
+                calibrated = True
+            else:
+                raw_pred = tc_dft
+                gate_val = None
+                calibrated = False
+        cgcnn_details = {
+            "dft_baseline_tc_kelvin": round(tc_dft, 2),
+            "experimental_prior_tc_kelvin": round(tc_xgb_prior, 2) if tc_xgb_prior is not None else None,
+            "predicted_wlog_k": round(max(0.0, float(aux[0, 0].item()) * 500.0), 1),
+            "predicted_lambda": round(max(0.0, float(aux[0, 1].item())), 3),
+            "physics_gate_weight": round(gate_val, 3) if gate_val is not None else None,
+            "calibrated_with_experiment": calibrated,
+        }
 
     tc_kelvin = max(0.0, raw_pred)
     tc_celsius = tc_kelvin - KELVIN_TO_CELSIUS_OFFSET
@@ -602,6 +660,7 @@ def predict_from_cif(
             "lattice_c_angstrom": round(float(structure.lattice.c), 3),
             "spacegroup": spacegroup,
             "volume_angstrom3": round(float(structure.volume), 3),
+            **cgcnn_details,
         },
         "predicted_tc_kelvin": pred_k,
         "predicted_tc_celsius": round(tc_celsius, 2),

@@ -283,3 +283,73 @@ def test_user_supplied_experimental_tc_and_edge_cases(client):
     # Invalid negative experimental Tc rejected with 400
     bad_resp = client.post("/predict", json={"formula": "MgB2", "experimental_tc_kelvin": -5})
     assert bad_resp.status_code == 400
+
+
+def test_calibrated_cgcnn_parity_and_geometry_sensitivity():
+    import numpy as np
+    import torch
+    from ml.cgcnn_model import (
+        CGCNNSuperconNet,
+        CompactPhysicsGateNet,
+        parse_cif_to_structure,
+        predict_cgcnn_calibrated_numpy,
+        structure_to_graph,
+        structure_to_numpy_graph,
+    )
+    from ml.predictor import CGCNN_NPZ_PATH, predict_from_cif
+
+    ckpt = torch.load(CGCNN_CKPT_PATH, map_location="cpu", weights_only=False)
+    assert ckpt.get("calibrator_state_dict") is not None
+
+    model = CGCNNSuperconNet(**ckpt["arch"])
+    model.load_state_dict(ckpt["model_state_dict"])
+    model.eval()
+
+    cal = CompactPhysicsGateNet(hidden_dim=16)
+    cal.load_state_dict(ckpt["calibrator_state_dict"])
+    cal.eval()
+
+    with np.load(CGCNN_NPZ_PATH) as npz:
+        weights = {k: npz[k] for k in npz.files if not k.startswith("__")}
+
+    cif_text = (SAMPLE_CIF_DIR / "MgB2.cif").read_text(encoding="utf-8")
+    s = parse_cif_to_structure(cif_text)
+    g = structure_to_graph(s)
+    g.batch = torch.zeros(g.x.size(0), dtype=torch.long)
+    prior_val = 36.88
+
+    with torch.no_grad():
+        p_dft, aux = model(g)
+        cal_torch, _, _ = cal(
+            p_dft.view(1),
+            aux[:, 0],
+            aux[:, 1],
+            g.u,
+            torch.tensor([prior_val], dtype=torch.float32),
+        )
+
+    np_details = predict_cgcnn_calibrated_numpy(
+        weights,
+        structure_to_numpy_graph(s),
+        num_conv=ckpt["arch"]["num_conv"],
+        tc_xgb=prior_val,
+    )
+    assert abs(float(cal_torch.item()) - np_details["predicted_tc_kelvin"]) < 1e-4
+
+    # Verify 3D crystal geometry sensitivity (15% lattice expansion changes 3D CGCNN prediction)
+    strained_s = s.copy()
+    strained_s.scale_lattice(s.volume * (1.15**3))
+    np_strained = predict_cgcnn_calibrated_numpy(
+        weights,
+        structure_to_numpy_graph(strained_s),
+        num_conv=ckpt["arch"]["num_conv"],
+        tc_xgb=prior_val,
+    )
+    assert np_strained["dft_tc_kelvin"] != np_details["dft_tc_kelvin"]
+    assert np_strained["predicted_tc_kelvin"] != np_details["predicted_tc_kelvin"]
+
+    # End-to-end calibrated response fields
+    res = predict_from_cif(cif_text)
+    assert res["crystal_info"]["calibrated_with_experiment"] is True
+    assert res["crystal_info"]["dft_baseline_tc_kelvin"] > 0
+    assert res["crystal_info"]["experimental_prior_tc_kelvin"] > 0

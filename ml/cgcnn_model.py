@@ -316,12 +316,12 @@ def _layer_norm_np(x: np.ndarray, weight: np.ndarray, bias: np.ndarray, eps: flo
     return ((x - mean) / np.sqrt(var + eps)) * weight + bias
 
 
-def predict_cgcnn_numpy(
+def _cgcnn_numpy_forward(
     weights: dict[str, np.ndarray],
     graph_np: dict[str, np.ndarray],
     num_conv: int = 3,
-) -> float:
-    """Pure-NumPy forward pass matching CGCNNSuperconNet.eval() identically."""
+) -> tuple[float, float, float]:
+    """Pure-NumPy forward pass returning (raw_tc_dft, wlog_scaled, lamb)."""
     x = graph_np["x"] @ weights["node_embedding.0.weight"].T + weights["node_embedding.0.bias"]
     x = _silu_np(x)
 
@@ -356,8 +356,69 @@ def predict_cgcnn_numpy(
     h = _silu_np(h)
     h = h @ weights["head_tc.2.weight"].T + weights["head_tc.2.bias"]
     h = _silu_np(h)
-    out = h @ weights["head_tc.4.weight"].T + weights["head_tc.4.bias"]
-    return float(out.squeeze())
+    out_tc = h @ weights["head_tc.4.weight"].T + weights["head_tc.4.bias"]
+
+    if "head_aux.weight" in weights and "head_aux.bias" in weights:
+        aux = feat @ weights["head_aux.weight"].T + weights["head_aux.bias"]
+        wlog_scaled = float(aux[0, 0])
+        lamb = float(aux[0, 1])
+    else:
+        wlog_scaled = 0.0
+        lamb = 0.0
+
+    return float(out_tc.squeeze()), wlog_scaled, lamb
+
+
+def predict_cgcnn_numpy(
+    weights: dict[str, np.ndarray],
+    graph_np: dict[str, np.ndarray],
+    num_conv: int = 3,
+) -> float:
+    """Pure-NumPy forward pass matching CGCNNSuperconNet.eval() identically."""
+    tc_raw, _, _ = _cgcnn_numpy_forward(weights, graph_np, num_conv=num_conv)
+    return tc_raw
+
+
+def predict_cgcnn_calibrated_numpy(
+    weights: dict[str, np.ndarray],
+    graph_np: dict[str, np.ndarray],
+    num_conv: int = 3,
+    tc_xgb: float | None = None,
+) -> dict[str, float]:
+    """Run 3D CGCNN forward pass plus optional physics-gated experimental calibration."""
+    tc_raw, wlog_scaled, lamb = _cgcnn_numpy_forward(weights, graph_np, num_conv=num_conv)
+    tc_dft = max(0.0, tc_raw)
+
+    has_calibrator = "calibrator.net.0.weight" in weights and "calibrator.net.2.weight" in weights
+    if has_calibrator and tc_xgb is not None and math.isfinite(float(tc_xgb)):
+        prior_tc = max(0.0, float(tc_xgb))
+        u0 = float(graph_np["u"][0, 0])
+        u1 = float(graph_np["u"][0, 1])
+        cal_in = np.array(
+            [[tc_dft / 20.0, wlog_scaled, lamb, u0, u1, prior_tc / 30.0]],
+            dtype=np.float32,
+        )
+        cal_h = _silu_np(cal_in @ weights["calibrator.net.0.weight"].T + weights["calibrator.net.0.bias"])
+        cal_out = cal_h @ weights["calibrator.net.2.weight"].T + weights["calibrator.net.2.bias"]
+        gate = float(_sigmoid_np(cal_out[0, 0]))
+        res = float(cal_out[0, 1]) * 3.0
+        tc_cal = max(0.0, gate * prior_tc + (1.0 - gate) * tc_dft + res)
+        calibrated = True
+    else:
+        gate = 0.0
+        res = 0.0
+        tc_cal = tc_dft
+        calibrated = False
+
+    return {
+        "predicted_tc_kelvin": tc_cal,
+        "dft_tc_kelvin": tc_dft,
+        "predicted_wlog_k": max(0.0, wlog_scaled * 500.0),
+        "predicted_lambda": max(0.0, lamb),
+        "gate_weight": gate,
+        "structural_residual_k": res,
+        "calibrated": 1.0 if calibrated else 0.0,
+    }
 
 
 if TORCH_GEOMETRIC_AVAILABLE:
@@ -404,6 +465,40 @@ if TORCH_GEOMETRIC_AVAILABLE:
             )
             return self.head_tc(feat).squeeze(-1), self.head_aux(feat)
 
+    class CompactPhysicsGateNet(nn.Module):
+        """Lightweight physics calibrator fusing 3D CGCNN signals with experimental composition prior."""
+
+        def __init__(self, hidden_dim: int = 16) -> None:
+            super().__init__()
+            self.net = nn.Sequential(
+                nn.Linear(6, hidden_dim),
+                nn.SiLU(),
+                nn.Linear(hidden_dim, 2),
+            )
+            nn.init.constant_(self.net[-1].bias[0], 0.5)
+            nn.init.constant_(self.net[-1].bias[1], 0.0)
+
+        def forward(
+            self,
+            tc_dft: torch.Tensor,
+            wlog_scaled: torch.Tensor,
+            lamb: torch.Tensor,
+            u: torch.Tensor,
+            tc_xgb: torch.Tensor,
+        ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+            tc_dft_c = torch.clamp(tc_dft, min=0.0)
+            tc_xgb_c = torch.clamp(tc_xgb, min=0.0)
+            inp = torch.stack(
+                [tc_dft_c / 20.0, wlog_scaled, lamb, u[:, 0], u[:, 1], tc_xgb_c / 30.0],
+                dim=-1,
+            )
+            out = self.net(inp)
+            gate = torch.sigmoid(out[:, 0])
+            res = out[:, 1] * 3.0
+            tc_cal = torch.clamp(gate * tc_xgb_c + (1.0 - gate) * tc_dft_c + res, min=0.0)
+            return tc_cal, gate, res
+
 else:
 
     CGCNNSuperconNet = None  # type: ignore[misc,assignment]
+    CompactPhysicsGateNet = None  # type: ignore[misc,assignment]
